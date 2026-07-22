@@ -1,0 +1,8 @@
+% M6 cubic-rotation oracle — sg_rotate_cubic (bundled). box 20, generic + cardinal angles.
+% One statement per line. Run:  ./oracle_console.sh rungs/rotate_cubic.sgcmds dumps/rotate_cubic
+[X,Y,Z] = ndgrid(1:20,1:20,1:20);
+vol = single(sin(X/3) + cos(Y/4) + Z/20 + 0.1*X + 0.05*X.*Y/20);
+rc_gen = sg_rotate_cubic(vol,[37 12 84]);
+rc_card = sg_rotate_cubic(vol,[30 45 90]);
+rc_id = sg_rotate_cubic(vol,[0 0 0]);
+save('rotate_cubic_oracle.mat','vol','rc_gen','rc_card','rc_id','-v7');

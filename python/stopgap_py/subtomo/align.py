@@ -15,7 +15,7 @@ from __future__ import annotations
 import numpy as np
 
 from .. import backend
-from ..geom.rotate import rotate_vol
+from ..geom.rotate import rotate_many
 from ..score.flcf import calculate_flcf, normalize_under_mask
 from ..score.peak import find_subpixel_peak
 
@@ -43,12 +43,11 @@ def score_orientation(conj_sub, conj_sub2, ref, mask, ccmask, rfilt, bpf, euler,
     rfilt = xp.asarray(rfilt, dtype=backend.FLOAT)
     bpf = xp.asarray(bpf, dtype=backend.FLOAT)
 
-    r = rotate_vol(ref, euler)
-    m = rotate_vol(mask, euler)
+    # ref, mask and the CC-mask rotate by the same euler -> share the coords (P-6c)
+    r, m, rccmask = rotate_many([ref, mask, ccmask], euler)
     r = xp.real(xp.fft.ifftn(xp.fft.fftn(r) * rfilt * bpf))
     r, _ = normalize_under_mask(r, m)
     scoring_map = calculate_flcf(r, m, conj_sub, conj_sub2)
-    rccmask = rotate_vol(ccmask, euler)
     pos, score = find_subpixel_peak(scoring_map, rccmask)
     shift = pos - np.asarray(cen, dtype=float)
     return float(score), shift

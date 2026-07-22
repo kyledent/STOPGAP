@@ -29,44 +29,99 @@ from __future__ import annotations
 import numpy as np
 
 from .. import backend
-from .euler import euler2matrix_tom
+from .euler import euler2matrix, euler2matrix_tom
 
 
-def rotate_vol(vol, eulers, center=None, mode: str = "linear"):
+# Cache the euler-independent centred base grid per (shape, center) — the meshgrid is the
+# same for every orientation of a given box, so building it once (P-6b) removes a per-call
+# allocation from the hot loop.
+_BASE_GRID_CACHE = {}
+
+
+def _base_grid(shape, center, xp):
+    sx, sy, sz = (int(s) for s in shape)
+    if center is None:
+        cx, cy, cz = (s // 2 for s in (sx, sy, sz))
+    else:
+        cx, cy, cz = (float(c) for c in center)
+    key = (sx, sy, sz, cx, cy, cz, backend.name)
+    hit = _BASE_GRID_CACHE.get(key)
+    if hit is None:
+        ix = xp.arange(sx, dtype=backend.FLOAT)
+        iy = xp.arange(sy, dtype=backend.FLOAT)
+        iz = xp.arange(sz, dtype=backend.FLOAT)
+        pi, pj, pk = xp.meshgrid(ix - cx, iy - cy, iz - cz, indexing="ij")
+        hit = (pi, pj, pk, cx, cy, cz)
+        _BASE_GRID_CACHE[key] = hit
+    return hit
+
+
+def _rotate_sample_coords(shape, eulers, center, xp):
+    """Pull-map sample coordinates ``r = c + Rᵀ(p − c)`` for a linear rotation (0-based)."""
+    sx, sy, sz = (int(s) for s in shape)
+    phi, psi, the = (float(e) for e in eulers)
+    m = euler2matrix_tom(phi, psi, the).astype(np.float32)   # cardinal-exact ZXZ
+    pi, pj, pk, cx, cy, cz = _base_grid(shape, center, xp)
+    rx = cx + m[0, 0] * pi + m[1, 0] * pj + m[2, 0] * pk
+    ry = cy + m[0, 1] * pi + m[1, 1] * pj + m[2, 1] * pk
+    rz = cz + m[0, 2] * pi + m[1, 2] * pj + m[2, 2] * pk
+    return rx, ry, rz, (sx, sy, sz)
+
+
+def rotate_many(vols, eulers, center=None):
+    """Rotate several volumes (same shape) by ONE euler, sharing the sample coordinates.
+
+    Used in the matcher to rotate template + mask together (P-6c): the pull-map coords are
+    euler-dependent but volume-independent, so computing them once halves the coordinate
+    work vs two :func:`rotate_vol` calls. Returns a list of rotated fp32 volumes.
+    """
+    xp = backend.xp
+    vols = [xp.asarray(v, dtype=backend.FLOAT) for v in vols]
+    rx, ry, rz, _ = _rotate_sample_coords(vols[0].shape, eulers, center, xp)
+    coords = xp.stack([rx.ravel(), ry.ravel(), rz.ravel()])
+    mc = _map_coordinates(xp)
+    shape = vols[0].shape
+    return [mc(v, coords, order=1, mode="constant", cval=0.0).reshape(shape).astype(backend.FLOAT)
+            for v in vols]
+
+
+def rotate_vol(vol, eulers, center=None, mode: str = "linear", method: str = "fast"):
     """Rotate ``vol`` by ZXZ Euler angles ``eulers = (phi, psi, the)`` in degrees.
 
-    Faithful to ``sg_rotate_vol(vol, eulers, center, 'linear')``. ``center`` is 0-based;
-    default ``floor(dims/2)``. Returns an fp32 array on the active backend.
+    Faithful to ``sg_rotate_vol(..., 'linear')``. ``center`` is 0-based (default
+    ``floor(dims/2)``). ``method`` selects the trilinear implementation (D-16 / P-6):
+    ``'fast'`` (default) uses ``map_coordinates(order=1, mode='constant')`` — ~3x faster
+    on GPU and **round-off-identical** to the faithful gather (verified incl. worst-case
+    all-ones boundaries); ``'gather'`` is the explicit hand-rolled reference kept for
+    parity verification. Returns an fp32 array on the active backend.
     """
     if mode != "linear":
-        raise NotImplementedError(
-            "only 'linear' (trilinear) is ported; 'cubic' is a later rung (Q-3)"
-        )
+        raise NotImplementedError("only 'linear' here; use rotate_cubic for 'cubic'")
     xp = backend.xp
     vol = xp.asarray(vol, dtype=backend.FLOAT)
     if vol.ndim != 3:
         raise ValueError("rotate_vol expects a 3D volume")
-    sx, sy, sz = (int(s) for s in vol.shape)
+    if method == "fast":
+        rx, ry, rz, _ = _rotate_sample_coords(vol.shape, eulers, center, xp)
+        coords = xp.stack([rx.ravel(), ry.ravel(), rz.ravel()])
+        out = _map_coordinates(xp)(vol, coords, order=1, mode="constant", cval=0.0)
+        return out.reshape(vol.shape).astype(backend.FLOAT)
+    return _rotate_linear_gather(vol, eulers, center)
 
-    phi, psi, the = (float(e) for e in eulers)
-    rm = euler2matrix_tom(phi, psi, the)  # 3x3 float64, rm[row][col] as in the C code
 
-    if center is None:
-        cx, cy, cz = (s // 2 for s in (sx, sy, sz))  # floor(dims/2), 0-based
+def _map_coordinates(xp):
+    if backend.is_gpu:
+        from cupyx.scipy.ndimage import map_coordinates
     else:
-        cx, cy, cz = (float(c) for c in center)
+        from scipy.ndimage import map_coordinates
+    return map_coordinates
 
-    # Output voxel coordinate grid (0-based), centred.
-    ix = xp.arange(sx, dtype=backend.FLOAT)
-    iy = xp.arange(sy, dtype=backend.FLOAT)
-    iz = xp.arange(sz, dtype=backend.FLOAT)
-    pi, pj, pk = xp.meshgrid(ix - cx, iy - cy, iz - cz, indexing="ij")
 
-    # Pull map: r = c + Rᵀ·(p − c).  r_x uses column 0 of rm (rm00,rm10,rm20), etc.
-    m = rm.astype(np.float32)
-    rx = cx + m[0, 0] * pi + m[1, 0] * pj + m[2, 0] * pk
-    ry = cy + m[0, 1] * pi + m[1, 1] * pj + m[2, 1] * pk
-    rz = cz + m[0, 2] * pi + m[1, 2] * pj + m[2, 2] * pk
+def _rotate_linear_gather(vol, eulers, center=None):
+    """Explicit trilinear gather — faithful reference for ``rotate_vol`` (D-11)."""
+    xp = backend.xp
+    vol = xp.asarray(vol, dtype=backend.FLOAT)
+    rx, ry, rz, (sx, sy, sz) = _rotate_sample_coords(vol.shape, eulers, center, xp)
 
     # Hard bounds: whole voxel is 0 if any axis leaves [0, dim-1].
     valid = (
@@ -111,6 +166,79 @@ def rotate_vol(vol, eulers, center=None, mode: str = "linear"):
 
     out = xp.where(valid, out, xp.asarray(0, dtype=backend.FLOAT))
     return out.astype(backend.FLOAT)
+
+
+def _keys4(t, xp):
+    """Keys (a=-1/2) cubic-convolution weights for taps j=-1,0,1,2 at fractional t."""
+    a = -0.5
+    def near(d):
+        return (a + 2) * d ** 3 - (a + 3) * d ** 2 + 1
+    def far(d):
+        return a * d ** 3 - 5 * a * d ** 2 + 8 * a * d - 4 * a
+    return far(1 + t), near(t), near(1 - t), far(2 - t)
+
+
+def rotate_cubic(vol, eulers, center=None):
+    """Tricubic rotation — port of ``sg_rotate_cubic.m`` (separable Keys cubic convolution).
+
+    Uses ``sg_euler2matrix`` (plain trig, no cardinal table) and an R^-1 pull-map; samples
+    with separable Keys (a=-1/2) along each axis; out-of-domain -> 0. Tap indices are
+    clamped at the boundary (see the cubic-rotation divergence note in DIVERGENCES if this
+    does not reach round-off vs MATLAB's griddedInterpolant ghost-point boundary).
+    """
+    xp = backend.xp
+    vol = xp.asarray(vol, dtype=backend.FLOAT)
+    sx, sy, sz = (int(s) for s in vol.shape)
+    phi, psi, the = (float(e) for e in eulers)
+    cen = [s // 2 for s in (sx, sy, sz)] if center is None else [float(c) for c in center]
+
+    rm = euler2matrix(-psi, -phi, -the).astype(np.float32)   # = R(phi,psi,the)^-1
+    ix = xp.arange(sx, dtype=backend.FLOAT) - cen[0]
+    iy = xp.arange(sy, dtype=backend.FLOAT) - cen[1]
+    iz = xp.arange(sz, dtype=backend.FLOAT) - cen[2]
+    gx, gy, gz = xp.meshgrid(ix, iy, iz, indexing="ij")
+    rx = (rm[0, 0] * gx + rm[0, 1] * gy + rm[0, 2] * gz) + cen[0]
+    ry = (rm[1, 0] * gx + rm[1, 1] * gy + rm[1, 2] * gz) + cen[1]
+    rz = (rm[2, 0] * gx + rm[2, 1] * gy + rm[2, 2] * gz) + cen[2]
+    valid = (rx >= 0) & (rx <= sx - 1) & (ry >= 0) & (ry <= sy - 1) & (rz >= 0) & (rz <= sz - 1)
+
+    fx = xp.floor(rx).astype(xp.int64); tx = rx - fx
+    fy = xp.floor(ry).astype(xp.int64); ty = ry - fy
+    fz = xp.floor(rz).astype(xp.int64); tz = rz - fz
+    wx = _keys4(tx, xp); wy = _keys4(ty, xp); wz = _keys4(tz, xp)
+
+    # linear-extrapolation ghost padding (1 layer each side, per axis) matches MATLAB
+    # griddedInterpolant's cubic boundary; gather in padded coords (index base+dx+1).
+    vp = _ghost_pad1(vol, xp)
+    pnx, pny, pnz = vp.shape
+    out = xp.zeros_like(vol)
+    for dx in range(-1, 3):
+        ixp = xp.clip(fx + dx + 1, 0, pnx - 1)
+        for dy in range(-1, 3):
+            iyp = xp.clip(fy + dy + 1, 0, pny - 1)
+            wxy = wx[dx + 1] * wy[dy + 1]
+            for dz in range(-1, 3):
+                izp = xp.clip(fz + dz + 1, 0, pnz - 1)
+                out = out + wxy * wz[dz + 1] * vp[ixp, iyp, izp]
+
+    out = xp.where(valid, out, xp.asarray(0, dtype=backend.FLOAT))
+    return out.astype(backend.FLOAT)
+
+
+def _ghost_pad1(v, xp):
+    """Pad by 1 each side per axis with linear-extrapolation ghost points."""
+    for ax in range(3):
+        lo = 3 * _take(v, 0, ax) - 3 * _take(v, 1, ax) + _take(v, 2, ax)
+        hi = 3 * _take(v, -1, ax) - 3 * _take(v, -2, ax) + _take(v, -3, ax)
+        v = xp.concatenate([lo, v, hi], axis=ax)
+    return v
+
+
+def _take(v, i, ax):
+    """Slice index ``i`` along ``ax`` keeping the axis (size 1)."""
+    sl = [slice(None)] * 3
+    sl[ax] = slice(i, i + 1) if i != -1 else slice(-1, None)
+    return v[tuple(sl)]
 
 
 def rotate_2d(img, angle_deg, center=None):

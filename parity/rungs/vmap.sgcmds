@@ -1,0 +1,25 @@
+% M6 vmap oracle — parallel_vmap per-particle contribution + fourier_reweight_vmaps, inlined.
+% box 24, cubic rotation. One statement per line. Run: ./oracle_console.sh rungs/vmap.sgcmds dumps/vmap
+[X,Y,Z] = ndgrid(1:24,1:24,1:24);
+subtomo = single(exp(-((X-14).^2+(Y-11).^2+(Z-13).^2)/10) + 0.1*sin(X) + 0.05*cos(Y));
+refvol = single(exp(-((X-12.5).^2+(Y-12.5).^2+(Z-12.5).^2)/10) + 0.08*sin(Y));
+ref_ft = fftn(refvol);
+rr = sqrt((X-12.5).^2+(Y-12.5).^2+(Z-12.5).^2);
+mask = single(exp(-(rr.^2)/60)); mask(mask<exp(-2))=0;
+pfilt = single(exp(-(rr.^2)/70)); pfilt(pfilt<exp(-2))=0;
+rfilt = single(exp(-(rr.^2)/50)); rfilt(rfilt<exp(-2))=0;
+bpf = interp1((0:12)./12,sg_bandpass_filter_1d(12,9,2,1,1),ifftshift(sg_frequencyarray(zeros([24 24 24],'single'),0.5)),'pchip',0); bpf = bpf.*(bpf>exp(-2));
+x = 1.5; y = -2.25; z = 0.75; phi = 30; psi = 45; the = 60;
+m_idx = mask>0; m_val = mask(m_idx);
+sub = sg_rotate_vol(sg_shift_vol(subtomo,[-x,-y,-z]),[-psi,-phi,-the],[],'cubic');
+r_pfilt = sg_rotate_vol(pfilt,[-psi,-phi,-the],[],'cubic');
+r_rfilt = sg_rotate_vol(rfilt,[-psi,-phi,-the],[],'cubic');
+sub = real(ifftn(fftn(sub).*ifftshift(r_pfilt).*bpf));
+sub(m_idx) = (sub(m_idx) - mean(sub(m_idx).*m_val))./std(sub(m_idx).*m_val);
+sub = fftn(sub); s_amp = abs(sub); s_phase = exp(1i.*angle(sub));
+ref = real(ifftn(ref_ft.*ifftshift(r_rfilt).*bpf));
+ref(m_idx) = (ref(m_idx) - mean(ref(m_idx).*m_val))./std(ref(m_idx).*m_val);
+ref = exp(1i.*angle(fftn(ref)));
+d_phase = ref - s_phase;
+vmap_term = real(ifftn(s_amp.*d_phase)).^2;
+sub_pre = sg_rotate_vol(sg_shift_vol(subtomo,[-x,-y,-z]),[-psi,-phi,-the],[],'cubic'); sub_filt = real(ifftn(fftn(sub_pre).*ifftshift(r_pfilt).*bpf)); save('vmap_oracle.mat','subtomo','refvol','mask','pfilt','rfilt','bpf','vmap_term','r_rfilt','sub_pre','sub_filt','-v7');

@@ -15,7 +15,7 @@ import numpy as np
 
 from .. import backend
 from ..constants import EXP_MINUS_2
-from ..geom.rotate import rotate_vol
+from ..geom.rotate import rotate_many, rotate_vol
 from ..score.flcf import calculate_flcf, normalize_under_mask
 from .tiling import determine_tile_size, get_tm_coords
 
@@ -72,8 +72,7 @@ def match_tile(conj_tile, conj_tile2, template, mask, tmpl_filt, angles, tilesiz
     o_map = xp.zeros(crop_shape, dtype=backend.FLOAT)
 
     for a, euler in enumerate(angles, start=1):
-        rt = rotate_vol(template, euler)
-        rm = rotate_vol(mask, euler)
+        rt, rm = rotate_many([template, mask], euler)   # shared coords (P-6c)
         rm = xp.where(rm < EXP_MINUS_2, xp.asarray(0, dtype=backend.FLOAT), rm)
         rt = xp.real(xp.fft.ifftn(xp.fft.fftn(rt) * tmpl_filt))
         r_t = pad_volume(rt, tilesize)
