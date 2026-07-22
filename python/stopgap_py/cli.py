@@ -66,13 +66,65 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _default_paths(sub, rootdir):
+    """A best-effort STOPGAP-style path builder from a param row (customizable).
+
+    Resolves standard names (``*_name`` fields) under ``rootdir/<subdir>/``. Real projects
+    can pass their own ``paths(row)`` to :func:`stopgap_py.pipeline.tm_run.run_tm` /
+    ``run_subtomo`` directly; this covers the common layout.
+    """
+    import os
+
+    def j(*a):
+        return os.path.join(rootdir, *a)
+
+    if sub == "tm":
+        def f(row):
+            t = row.get("tomo_num", 1)
+            return {"tomogram": j("tomo", f"{t}.mrc"),
+                    "template": j("tmpl", f"{row.get('tmpl_name', 'template')}.mrc"),
+                    "mask": j("masks", f"{row.get('mask_name', 'mask')}.mrc"),
+                    "anglist": j("lists", f"{row.get('anglist_name', 'angles')}.csv"),
+                    "smap_out": j("maps", f"{row.get('smap_name', 'smap')}_{t}.mrc"),
+                    "omap_out": j("maps", f"{row.get('omap_name', 'omap')}_{t}.mrc"),
+                    "motl_out": j("lists", f"{row.get('motl_name', 'motl')}_{t}.star")}
+        return f
+    # subtomo
+    def f(row):
+        it = row.get("iteration", 1)
+        return {"motl_in": j("lists", f"{row.get('motl_name', 'allmotl')}_{it}.star"),
+                "motl_out": j("lists", f"{row.get('motl_name', 'allmotl')}_{it + 1}.star"),
+                "ref_a": j("ref", f"{row.get('ref_name', 'ref')}_A_{it}.mrc"),
+                "ref_b": j("ref", f"{row.get('ref_name', 'ref')}_B_{it}.mrc"),
+                "mask": j("masks", f"{row.get('mask_name', 'mask')}.mrc"),
+                "ccmask": j("masks", f"{row.get('ccmask_name', 'ccmask')}.mrc"),
+                "subtomo": lambda num: j("subtomograms", f"{row.get('subtomo_name', 'subtomo')}_{num}.mrc"),
+                "ref_out_a": j("ref", f"{row.get('ref_name', 'ref')}_A_{it + 1}.mrc"),
+                "ref_out_b": j("ref", f"{row.get('ref_name', 'ref')}_B_{it + 1}.mrc"),
+                "fom_out": j("ref", f"{row.get('ref_name', 'ref')}_{it + 1}.mrc")}
+    return f
+
+
 def main(argv=None) -> int:
+    import os
+
     args = build_parser().parse_args(argv)
     sub = _resolve_subprogram(args)
-    raise NotImplementedError(
-        f"subprogram {sub!r} not yet implemented (M0 scaffold). "
-        f"See STOPGAP/ROADMAP.md for the milestone that lands it."
-    )
+    rootdir = getattr(args, "rootdir", ".") or os.path.dirname(os.path.abspath(args.paramfile))
+    paths = _default_paths(sub, rootdir)
+
+    if sub == "tm":
+        from .pipeline.tm_run import run_tm
+        ran = run_tm(args.paramfile, paths)
+    elif sub == "subtomo":
+        from .pipeline.subtomo_run import run_subtomo
+        ran = run_subtomo(args.paramfile, paths)
+    else:
+        raise NotImplementedError(
+            f"subprogram {sub!r} has no runner yet (extract/pca/vmap/tube_ps are library "
+            f"functions; see stopgap_py.{sub}). tm and subtomo are runnable.")
+    print(f"stopgap {sub}: ran {ran} job(s)")
+    return 0
 
 
 if __name__ == "__main__":  # pragma: no cover
