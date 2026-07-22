@@ -1,0 +1,19 @@
+% M4 matcher-core oracle — prepare_tiles_tm + per-orientation loop + running argmax,
+% inlined from bundled primitives (sg_rotate_vol, sg_pad_volume, normalize_under_mask,
+% calculate_flcf). Single tile, flcf, no fcrop. One statement per line.
+% Run:  ./oracle_console.sh rungs/matcher.sgcmds dumps/matcher
+[X,Y,Z] = ndgrid(1:16,1:16,1:16);
+tmpl = single(exp(-((X-8.5).^2+(Y-8.5).^2+(Z-8.5).^2)/6) + 0.1*sin(X) + 0.05*Y);
+r = sqrt((X-8.5).^2+(Y-8.5).^2+(Z-8.5).^2); mask = single(exp(-(r.^2)/30)); mask(mask<exp(-2))=0;
+radius=8; f_radius=(0:radius)./radius; bpf1d=sg_bandpass_filter_1d(radius,6,2,1,1);
+tmpl_filt = interp1(f_radius,bpf1d,ifftshift(sg_frequencyarray(zeros([16 16 16],'single'),0.5)),'pchip',0); tmpl_filt = tmpl_filt.*(tmpl_filt>exp(-2));
+radius2=12; f_radius2=(0:radius2)./radius2; bpf1d2=sg_bandpass_filter_1d(radius2,9,2,1,1);
+tile_filt = interp1(f_radius2,bpf1d2,ifftshift(sg_frequencyarray(zeros([24 24 24],'single'),0.5)),'pchip',0); tile_filt = tile_filt.*(tile_filt>exp(-2));
+tile = sg_pad_volume(tmpl, [24 24 24]);
+[TX,TY,TZ] = ndgrid(1:24,1:24,1:24); tile = tile + single(0.05*cos(TX) + 0.03*sin(TY));
+ft_tile = fftn(tile); ft_tile = ft_tile.*tile_filt; ft_tile(1,1,1) = 0;
+conjTile = conj(ft_tile); filt_tile = real(ifftn(ft_tile)); conjTile2 = conj(fftn(filt_tile.^2));
+angles = [0 0 0; 30 0 0; 0 0 45; 12 37 84; 0 90 0]';
+s_map = single(-2.*ones(16,16,16)); o_map = single(zeros(16,16,16));
+for a=1:5; eu = angles(:,a)'; rt = sg_rotate_vol(tmpl,eu,[],'linear'); rm = sg_rotate_vol(mask,eu,[],'linear'); rm(rm<exp(-2))=0; rt = real(ifftn(fftn(rt).*tmpl_filt)); rT = sg_pad_volume(rt,[24 24 24]); rM = sg_pad_volume(rm,[24 24 24]); rT = normalize_under_mask(rT,rM); sm = calculate_flcf(rT,rM,conjTile,conjTile2); cm = sm(5:20,5:20,5:20); ti = cm > s_map; s_map(ti) = cm(ti); o_map(ti) = a; end
+save('matcher_oracle.mat','tmpl','mask','tmpl_filt','tile_filt','tile','angles','s_map','o_map','-v7');

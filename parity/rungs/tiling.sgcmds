@@ -1,0 +1,26 @@
+% M4 tiling oracle — determine_tile_size + get_tm_coords bodies inlined (flcf).
+% tomo_size=[64 48 40], tmpl_size=16, tilesize_param=32. One statement per line.
+% Run:  ./oracle_console.sh rungs/tiling.sgcmds dumps/tiling
+tomo_size = [64 48 40]; tmpl_size = 16; tsp = 32;
+no_tilesize = tsp - tmpl_size;
+grid = ceil(tomo_size./no_tilesize);
+ps0 = floor(tomo_size./grid); patchsize = ps0 + mod(ps0,2);
+tilesize = patchsize + tmpl_size;
+tbi = tilesize > tomo_size; tilesize(tbi) = tomo_size(tbi);
+starts = cell(3,1); ends = cell(3,1);
+for i=1:3; starts{i} = ceil(linspace(1,tomo_size(i),grid(i)+1)); end
+for i=1:3; ends{i} = starts{i}(1:end-1) + diff(starts{i}) - 1; ends{i}(end) = ends{i}(end) + 1; end
+[sx,sy,sz] = ndgrid(starts{1}(1:end-1),starts{2}(1:end-1),starts{3}(1:end-1));
+[ex,ey,ez] = ndgrid(ends{1},ends{2},ends{3});
+bs = cat(2,sx(:),sy(:),sz(:)); be = cat(2,ex(:),ey(:),ez(:));
+n_tiles = size(bs,1);
+for i=1:3; ti = be(:,i) > tomo_size(i); be(ti,i) = tomo_size(i); end
+t_size = be - bs + 1;
+es = bs - floor((repmat(tilesize,n_tiles,1) - (be-bs+1))./2);
+ee = es + repmat(tilesize-1,[n_tiles,1]);
+ts = ones(n_tiles,3); te = repmat(tilesize,[n_tiles,1]);
+d_start = 1-es; dsi = d_start > 0; ts(dsi) = ts(dsi) + d_start(dsi); es(dsi) = 1;
+end_array = repmat(tomo_size,[n_tiles,1]); d_end = end_array - ee; dei = d_end < 0;
+ee(dei) = end_array(dei); te(dei) = te(dei) + double(d_end(dei));
+cs = floor((repmat(tilesize,n_tiles,1) - (be-bs+1))./2) + 1; ce = cs + t_size - 1;
+save('tiling_oracle.mat','grid','patchsize','tilesize','n_tiles','bs','be','es','ee','ts','te','cs','ce','-v7');

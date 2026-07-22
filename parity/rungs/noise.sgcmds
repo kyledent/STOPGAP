@@ -1,0 +1,25 @@
+% M4 noise-correction oracle — initialize_phase_randomization + noise loop + (s-n)/(1-n),
+% inlined from bundled primitives (single tile, reuses the matcher setup). rng/randperm
+% are core MATLAB. One statement per line.
+% Run:  ./oracle_console.sh rungs/noise.sgcmds dumps/noise
+[X,Y,Z] = ndgrid(1:16,1:16,1:16);
+tmpl = single(exp(-((X-8.5).^2+(Y-8.5).^2+(Z-8.5).^2)/6) + 0.1*sin(X) + 0.05*Y);
+r = sqrt((X-8.5).^2+(Y-8.5).^2+(Z-8.5).^2); mask = single(exp(-(r.^2)/30)); mask(mask<exp(-2))=0;
+radius=8; f_radius=(0:radius)./radius; bpf1d=sg_bandpass_filter_1d(radius,6,2,1,1);
+tmpl_bpf = interp1(f_radius,bpf1d,ifftshift(sg_frequencyarray(zeros([16 16 16],'single'),0.5)),'pchip',0); tmpl_bpf = tmpl_bpf.*(tmpl_bpf>exp(-2));
+tmpl_filt = tmpl_bpf;
+radius2=12; f_radius2=(0:radius2)./radius2; bpf1d2=sg_bandpass_filter_1d(radius2,9,2,1,1);
+tile_filt = interp1(f_radius2,bpf1d2,ifftshift(sg_frequencyarray(zeros([24 24 24],'single'),0.5)),'pchip',0); tile_filt = tile_filt.*(tile_filt>exp(-2));
+tile = sg_pad_volume(tmpl,[24 24 24]); [TX,TY,TZ]=ndgrid(1:24,1:24,1:24); tile = tile + single(0.05*cos(TX)+0.03*sin(TY));
+ft_tile = fftn(tile).*tile_filt; ft_tile(1,1,1)=0; conjTile = conj(ft_tile); filt_tile = real(ifftn(ft_tile)); conjTile2 = conj(fftn(filt_tile.^2));
+rseed = 12345; n_noise = 2;
+pt_idx = find(tmpl_bpf); n_pt = numel(pt_idx);
+ft = fftn(tmpl); amp = abs(ft(pt_idx)); phase = exp(1i.*angle(ft(pt_idx)));
+pr = cell(n_noise,1);
+for j=1:n_noise; rng(round(rseed/(1*j)),'twister'); r_idx = pt_idx(randperm(n_pt)); ftT = zeros([16 16 16],'single'); ftT(r_idx) = amp.*phase; pr{j} = real(ifftn(ftT)); end
+pr1 = pr{1}; pr2 = pr{2};
+angles = [0 0 0; 30 0 0; 12 37 84]';
+s_map = single(-2.*ones(16,16,16)); o_map = single(zeros(16,16,16)); n_map = single(-2.*ones(16,16,16));
+for a=1:3; eu = angles(:,a)'; rt = sg_rotate_vol(tmpl,eu,[],'linear'); rm = sg_rotate_vol(mask,eu,[],'linear'); rm(rm<exp(-2))=0; rt = real(ifftn(fftn(rt).*tmpl_filt)); rT = sg_pad_volume(rt,[24 24 24]); rM = sg_pad_volume(rm,[24 24 24]); rT = normalize_under_mask(rT,rM); sm = calculate_flcf(rT,rM,conjTile,conjTile2); cm = sm(5:20,5:20,5:20); ti = cm > s_map; s_map(ti)=cm(ti); o_map(ti)=a; for j=1:n_noise; rrt = sg_rotate_vol(pr{j},eu,[],'linear'); rrt = real(ifftn(fftn(rrt).*tmpl_filt)); raT = sg_pad_volume(rrt,[24 24 24]); raT = normalize_under_mask(raT,rM); nm = calculate_flcf(raT,rM,conjTile,conjTile2); cnm = nm(5:20,5:20,5:20); tin = cnm > n_map; n_map(tin) = cnm(tin); end; end
+corrected = (s_map-n_map)./(1-n_map); corrected = corrected.*(corrected>0);
+save('noise_oracle.mat','tmpl','mask','tmpl_filt','tile_filt','tile','angles','pr1','pr2','s_map','n_map','corrected','-v7');
