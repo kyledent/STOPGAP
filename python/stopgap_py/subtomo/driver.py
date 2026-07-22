@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import numpy as np
 
+from .. import backend
 from ..constants import MOTL_FIELDS
 from .align import best_candidate, prepare_subtomo, score_candidates
 from .angles import calculate_cone_angle_list, compose_search_eulers
+from .average import accumulate_particle, apply_fom_weighting, fourier_reweight
+from .fsc import fsc as fsc_curve_fn
 
 
 def align_iteration(allmotl, subtomos, refs, mask, ccmask, rfilt, pfilt, bpf,
@@ -61,3 +64,50 @@ def align_iteration(allmotl, subtomos, refs, mask, ccmask, rfilt, pfilt, bpf,
         new["score"][i] = score_b
 
     return new
+
+
+def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
+                      cube_mask, lpf_bandpass, fthresh, symmetry="C1",
+                      score_thresh=0.0):
+    """Gold-standard averaging iteration → dict(ref_A, ref_B, fom, fsc).
+
+    Chains the validated averaging pieces: per-particle accumulation into the reference
+    frame (:func:`stopgap_py.subtomo.average.accumulate_particle`) split by half-set,
+    Wiener reweighting, mask-corrected FSC and FOM weighting. Replaces the upstream
+    parallel_average / final_average file-synchronized two-phase reduction with an
+    in-process loop.
+    """
+    xp = backend.xp
+    box = mask.shape
+    sums = {h: xp.zeros(box, dtype=backend.FLOAT) for h in ("A", "B")}
+    wsums = {h: xp.zeros(box, dtype=backend.FLOAT) for h in ("A", "B")}
+    counts = {"A": 0, "B": 0}
+
+    n = len(allmotl["motl_idx"])
+    for i in range(n):
+        if float(allmotl["score"][i]) < score_thresh:
+            continue
+        h = str(allmotl["halfset"][i])
+        if h not in sums:
+            continue
+        shift = (allmotl["x_shift"][i], allmotl["y_shift"][i], allmotl["z_shift"][i])
+        euler = (allmotl["phi"][i], allmotl["psi"][i], allmotl["the"][i])
+        aligned, rot_wfilt = accumulate_particle(
+            subtomos[int(allmotl["subtomo_num"][i])], shift, euler, pfilt, lpf_sphere, rfilt)
+        sums[h] = sums[h] + aligned
+        wsums[h] = wsums[h] + rot_wfilt
+        counts[h] += 1
+
+    refs = {}
+    for h in ("A", "B"):
+        if counts[h] == 0:
+            refs[h] = xp.zeros(box, dtype=backend.FLOAT)
+            continue
+        ref = sums[h] / counts[h]
+        wfilt = wsums[h] / counts[h]
+        refs[h] = fourier_reweight(ref, wfilt, cube_mask, lpf_bandpass, fthresh)
+
+    fsc = fsc_curve_fn(refs["A"], refs["B"], mask, symmetry)
+    fom = apply_fom_weighting(refs["A"], refs["B"], fsc)
+    return {"ref_A": refs["A"], "ref_B": refs["B"], "fom": fom, "fsc": fsc,
+            "counts": counts}
