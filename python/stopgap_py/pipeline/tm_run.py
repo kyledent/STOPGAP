@@ -57,8 +57,26 @@ def run_tm(param_path, paths, filters=None, block=TM_BLOCK):
         tsp = int(row.get("tilesize", 2 * tmpl_size))
         _grid, _patch, tilesize, _pad = determine_tile_size(tomo.shape, tmpl_size, tsp)
         filt = filters or {}
-        tmpl_filt = filt.get("tmpl_filt", _ones((tmpl_size,) * 3))
-        tile_filt = filt.get("tile_filt", _ones(tuple(int(t) for t in tilesize)))
+        if "tmpl_filt" in filt and "tile_filt" in filt:
+            tmpl_filt, tile_filt = filt["tmpl_filt"], filt["tile_filt"]
+        elif pth.get("wedgelist"):
+            # real missing-wedge (+ optional CTF/exposure) filters from a wedge list
+            from ..io.wedgelist import read_wedgelist
+            from ..tm.filters import build_tm_filters
+            wl = read_wedgelist(pth["wedgelist"])
+            entry = next((e for e in wl if int(e["tomo_num"]) == int(row.get("tomo_num", 1))), wl[0])
+            defocus = entry["defocus"][:, :2].mean(axis=1) if "defocus" in entry else None
+            tmpl_filt, tile_filt = build_tm_filters(
+                list(entry["tilt_angle"]), tmpl_size, tilesize, float(entry["pixelsize"]),
+                lp_rad=float(row.get("lp_rad", tmpl_size / 4)), lp_sigma=float(row.get("lp_sigma", 3)),
+                hp_rad=float(row.get("hp_rad", 1)), hp_sigma=float(row.get("hp_sigma", 2)),
+                exposure=list(entry.get("exposure", [])) or None, defocus=defocus,
+                amp_contrast=float(entry.get("amp_contrast", 0.07)), cs=float(entry.get("cs", 2.7)),
+                voltage=float(entry.get("voltage", 300)),
+                calc_exp=bool(int(row.get("calc_exp", 0))), calc_ctf=bool(int(row.get("calc_ctf", 0))))
+        else:
+            tmpl_filt = _ones((tmpl_size,) * 3)
+            tile_filt = _ones(tuple(int(t) for t in tilesize))
 
         smap, omap = match_tomogram(tomo, template, mask, tmpl_filt, tile_filt,
                                     angles, tmpl_size, tsp)
