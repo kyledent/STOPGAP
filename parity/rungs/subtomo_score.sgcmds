@@ -1,0 +1,18 @@
+% M5 subtomo-scoring oracle — flcf_subtomo_scoring_function (prep + score) inlined from
+% bundled primitives. Subtomo = shifted reference; a few candidate orientations. box 24.
+% One statement per line. Run:  ./oracle_console.sh rungs/subtomo_score.sgcmds dumps/subtomo_score
+[X,Y,Z] = ndgrid(1:24,1:24,1:24);
+ref = single(exp(-((X-12.5).^2+(Y-12.5).^2+(Z-12.5).^2)/10) + 0.1*sin(X) + 0.05*Y);
+rr = sqrt((X-12.5).^2+(Y-12.5).^2+(Z-12.5).^2); mask = single(exp(-(rr.^2)/60)); mask(mask<exp(-2))=0;
+ccmask = single(rr < 6);
+radius=12; f_radius=(0:radius)./radius;
+bpf = interp1(f_radius,sg_bandpass_filter_1d(radius,9,2,1,1),ifftshift(sg_frequencyarray(zeros([24 24 24],'single'),0.5)),'pchip',0); bpf = bpf.*(bpf>exp(-2));
+pfilt = interp1(f_radius,sg_bandpass_filter_1d(radius,10,2,1,1),ifftshift(sg_frequencyarray(zeros([24 24 24],'single'),0.5)),'pchip',0); pfilt = pfilt.*(pfilt>exp(-2));
+rfilt = pfilt;
+subtomo = sg_shift_vol(ref,[2 -3 1]) + single(0.05*cos(X));
+fsub = fftn(subtomo).*pfilt.*bpf; fsub(1,1,1)=0; conjSub = conj(fsub); conjSub2 = conj(fftn(ifftn(fsub).^2));
+cen = floor(24/2)+1;
+angles = [0 0 0; 15 0 0; 0 0 30; 12 37 84]';
+scores = zeros(1,4); shifts = zeros(3,4);
+for a=1:4; eu = angles(:,a)'; r = sg_rotate_vol(ref,eu,[],'linear'); m = sg_rotate_vol(mask,eu,[],'linear'); r = real(ifftn(fftn(r).*rfilt.*bpf)); r = normalize_under_mask(r,m); sm = calculate_flcf(r,m,conjSub,conjSub2); rcc = sg_rotate_vol(ccmask,eu,[],'linear'); [pos,sc] = find_subpixel_peak(sm,rcc); scores(a) = sc; shifts(:,a) = (pos-cen)'; end
+save('subtomo_score_oracle.mat','ref','mask','ccmask','bpf','pfilt','rfilt','subtomo','angles','scores','shifts','-v7');

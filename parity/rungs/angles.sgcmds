@@ -1,0 +1,15 @@
+% M5 angle-search oracle — calculate_cone_angles (bundled) + calculate_cone_angle_list
+% + compose_search_eulers (cone) bodies inlined. One statement per line.
+% Run:  ./oracle_console.sh rungs/angles.sgcmds dumps/angles
+angincr = 15; angiter = 2; phi_angincr = 20; phi_angiter = 1;
+cone_angles = calculate_cone_angles(angincr, angiter, 'complete');
+n_cones = size(cone_angles,2);
+phi_range = phi_angincr*phi_angiter;
+phi_array = circshift(-phi_range:phi_angincr:phi_range,[1,-phi_angiter]);
+n_phi = numel(phi_array); n_angles = n_cones*n_phi;
+anglist = cat(1,reshape(repmat(phi_array,[n_cones,1]),[1,n_angles]),repmat(cone_angles,[1,n_phi]));
+n_ang = size(anglist,2);
+mphi = 30; mpsi = 45; mthe = 60;
+cphi = zeros(1,n_ang); cpsi = zeros(1,n_ang); cthe = zeros(1,n_ang);
+for i=1:n_ang; r = tom_pointrotate([0,0,1],0,anglist(2,i),anglist(3,i)); r = tom_pointrotate(r,0,mpsi,mthe); cphi(i) = mphi + anglist(1,i); cpsi(i) = atan2d(r(2),r(1))+90; cthe(i) = atan2d(sqrt(r(1)^2+r(2)^2),r(3)); end
+save('angles_oracle.mat','cone_angles','anglist','cphi','cpsi','cthe','-v7');

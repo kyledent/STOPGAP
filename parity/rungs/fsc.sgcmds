@@ -1,0 +1,15 @@
+% M5 FSC oracle — deterministic plain FSC (the non-randomized half of calculate_fsc),
+% inlined. Two correlated half-maps A/B + soft mask, symmetry C1, box 24.
+% One statement per line. Run:  ./oracle_console.sh rungs/fsc.sgcmds dumps/fsc
+[X,Y,Z] = ndgrid(1:24,1:24,1:24);
+base = single(exp(-((X-12.5).^2+(Y-12.5).^2+(Z-12.5).^2)/12) + 0.2*sin(X/2).*cos(Y/2));
+refA = base + single(0.08*cos(X).*sin(Z)); refB = base + single(0.08*sin(Y).*cos(Z));
+rr = sqrt((X-12.5).^2+(Y-12.5).^2+(Z-12.5).^2); mask = single(exp(-(rr.^2)/80)); mask(mask<exp(-2))=0;
+rA = sg_symmetrize_volume(refA,'C1'); rB = sg_symmetrize_volume(refB,'C1');
+R = ifftshift(sg_distancearray(rA,1));
+n_shells = floor(24/2);
+fA = fftn(rA.*mask); fB = fftn(rB.*mask);
+intA = fA.*conj(fA); intB = fB.*conj(fB); AB = fA.*conj(fB);
+fsc = zeros(1,n_shells);
+for i=1:n_shells; sm = (R>=(i-1)) & (R<i); fsc(i) = real(sum(AB(sm))./sqrt(sum(intA(sm)).*sum(intB(sm)))); end
+save('fsc_oracle.mat','refA','refB','mask','fsc','-v7');

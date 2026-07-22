@@ -1,0 +1,15 @@
+% M5 Wiener-reweight oracle — fourier_reweight_averages body inlined (clamp branch active).
+% ref = accumulated average; wfilt = accumulated filter with wide dynamic range; fthresh=5.
+% One statement per line. Run:  ./oracle_console.sh rungs/reweight.sgcmds dumps/reweight
+[X,Y,Z] = ndgrid(1:24,1:24,1:24);
+ref = single(exp(-((X-12.5).^2+(Y-12.5).^2+(Z-12.5).^2)/12) + 0.1*sin(X));
+rr = sqrt((X-12.5).^2+(Y-12.5).^2+(Z-12.5).^2);
+cube_mask = single(0.5*(1+cos(pi*min(rr/12,1))));
+wfilt = single(exp(-(rr.^2)/50)); wfilt(wfilt<0.02)=0;
+lpf = interp1((0:12)./12,sg_bandpass_filter_1d(12,9,2,0,1),ifftshift(sg_frequencyarray(zeros([24 24 24],'single'),0.5)),'pchip',0); lpf = lpf.*(lpf>exp(-2));
+fthresh = 5;
+wf = ifftshift(wfilt); nz = wf(:) > 0; mx = max(wf(nz)); mn = min(wf(nz)); dr = mx/mn;
+tval = mx/fthresh; ti = (wf <= tval) & reshape(nz,size(wf)); wf(ti) = tval;
+wf(nz) = 1./wf(nz);
+out = real(ifftn(fftn(ref.*cube_mask).*wf.*lpf));
+save('reweight_oracle.mat','ref','wfilt','cube_mask','lpf','out','-v7');
