@@ -54,3 +54,73 @@ def ctf_1d(df, pshift_deg, amp, cs, evk, f):
     f2 = f * f
     chi = (a1 * f2) * (df_a - b1 * f2 * cs_a) + pshift
     return (w * xp.sin(chi) + amp32 * xp.cos(chi)).astype(F)
+
+
+def _freq_1d(n, pixelsize):
+    """1D |frequency| array (centred), == sg_frequencyarray(zeros(1,n), px)."""
+    lo = -(n // 2)
+    coords = np.arange(lo, lo + n, dtype=np.float64)
+    return np.abs(coords) / (n * pixelsize)
+
+
+def calculate_1d_crop_idx(full_size, crop_size):
+    """Low-frequency coefficient selector (fft, not shifted). ``calculate_1d_crop_idx``."""
+    idx = np.zeros(full_size, dtype=bool)
+    idx[:crop_size] = True
+    return np.roll(idx, -(crop_size // 2))
+
+
+def scaled_1d_ctf(defocus, amp, cs, evk, pixelsize, full_size, tmpl_size, pshift=0.0):
+    """Per-tilt 1D |CTF|, Fourier-cropped from ``full_size`` to ``tmpl_size`` (positive half).
+
+    Returns ``(crop_ctf, freq_1d_crop)`` where ``crop_ctf`` is ``(n_tilt, ceil(tmpl/2))``
+    and ``freq_1d_crop`` is the matching positive-half frequency axis (1/Å). Mirrors
+    ``calculate_scaled_1d_ctf`` / the 1D-CTF block of ``generate_tm_ctf_filter``.
+    """
+    defocus = np.atleast_1d(np.asarray(defocus, dtype=np.float64))
+    n_ang = defocus.size
+    pshift = np.broadcast_to(np.atleast_1d(np.asarray(pshift, dtype=np.float64)),
+                             (n_ang,))  # degrees, per tilt
+
+    full_freq = _freq_1d(full_size, pixelsize).astype(np.float32)   # (full_size,)
+    full_ctf = np.empty((n_ang, full_size), dtype=np.float32)
+    for i in range(n_ang):
+        full_ctf[i] = np.abs(backend.to_numpy(
+            ctf_1d(defocus[i], pshift[i], amp, cs, evk, full_freq)))
+    ft = np.fft.fft(full_ctf, axis=1)
+    fcrop = calculate_1d_crop_idx(full_size, tmpl_size)
+    crop_ft = ft[:, fcrop].reshape(n_ang, tmpl_size) * (tmpl_size / full_size)
+    crop_ctf = np.real(np.fft.ifft(crop_ft, axis=1)).astype(np.float32)
+
+    cen = tmpl_size // 2  # 0-based positive-half start (MATLAB tmpl_cen-1)
+    crop_half = crop_ctf[:, cen:tmpl_size]
+    freq_1d_crop = _freq_1d(tmpl_size, pixelsize)[cen:tmpl_size]
+    return crop_half, freq_1d_crop
+
+
+def generate_ctf_3d(boxsize, slice_idx, slice_weight, freq_array, crop_ctf, freq_1d_crop):
+    """Deposit the per-tilt 1D CTF into 3D via cubic interp. ``generate_tm_ctf_filter`` core.
+
+    For each tilt, ``griddedInterpolant(freq_1d_crop, crop_ctf[i], 'cubic')`` (Keys, from
+    :mod:`stopgap_py.filters.interp`) is evaluated at that tilt's Fourier frequencies and
+    summed; NaN (outside the grid) → 0; result ``* slice_weight``.
+    """
+    from .interp import griddedinterp_cubic_1d
+
+    if np.isscalar(boxsize):
+        shape = (int(boxsize),) * 3
+    else:
+        shape = tuple(int(b) for b in boxsize)
+
+    freq_f = backend.to_numpy(freq_array).astype(np.float32).ravel(order="F")
+    ctf_filt = np.zeros(int(np.prod(shape)), dtype=np.float32)
+    for i, sidx in enumerate(slice_idx):
+        idx0 = np.asarray(sidx, dtype=np.int64) - 1
+        q = freq_f[idx0]
+        interp = backend.to_numpy(
+            griddedinterp_cubic_1d(freq_1d_crop, crop_ctf[i], q, extrap="none"))
+        ctf_filt[idx0] += np.nan_to_num(interp, nan=0.0).astype(np.float32)
+
+    out = ctf_filt.reshape(shape, order="F")
+    sw = backend.to_numpy(slice_weight).astype(np.float32)
+    return backend.asarray((out * sw).astype(np.float32))

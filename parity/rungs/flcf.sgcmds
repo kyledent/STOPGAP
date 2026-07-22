@@ -1,0 +1,16 @@
+% M3 FLCF oracle — normalize_under_mask + calculate_flcf + find_subpixel_peak (all bundled).
+% Build a template, a soft spherical mask, and a tile with the template planted off-centre.
+% One statement per line. Run:  ./oracle_console.sh rungs/flcf.sgcmds dumps/flcf
+[X,Y,Z] = ndgrid(1:16,1:16,1:16);
+tmpl = single(exp(-((X-8.5).^2+(Y-8.5).^2+(Z-8.5).^2)/8) + 0.1*sin(X));
+r = sqrt((X-8.5).^2+(Y-8.5).^2+(Z-8.5).^2);
+mask = single(exp(-(r.^2)/40));
+mask(mask<exp(-2)) = 0;
+mref = normalize_under_mask(tmpl, mask);
+sgmref = sg_normalize_under_mask(tmpl, mask);
+tile = single(circshift(tmpl,[2 -3 1]) + 0.05*cos(Y) + 0.02*X);
+conjTarget = conj(fftn(tile));
+conjTarget2 = conj(fftn(tile.^2));
+cc = calculate_flcf(mref, mask, conjTarget, conjTarget2);
+[coord, I] = find_subpixel_peak(cc);
+save('flcf_oracle.mat','tmpl','mask','mref','sgmref','tile','cc','coord','I','-v7');

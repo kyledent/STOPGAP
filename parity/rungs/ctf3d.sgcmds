@@ -1,0 +1,33 @@
+% M2 3D-CTF oracle — generate_tm_ctf_filter body inlined (box 16, full_size 64, 5 tilts).
+% Rebuilds the shift=true wedge slice_idx/slice_weight, the scaled 1D CTF (FFT-crop), and
+% the griddedInterpolant('cubic') deposit. One statement per line.
+% Run:  ./oracle_console.sh rungs/ctf3d.sgcmds dumps/ctf3d
+tilts = single([-60 -30 0 30 60]);
+defocus = single([2.8;2.9;3.0;3.1;3.2]);
+famp = 0.07; cs = 2.7; evk = 300; pixelsize = 1.96;
+tmpl_size = 16; full_size = 64; tmpl_cen = floor(tmpl_size/2)+1;
+b_cut = exp(-2);
+slice = zeros(16,16,'single'); slice(:,floor(16/2)+1) = 1;
+sum_slice = zeros(16,16,'single'); slice_idx = cell(5,1);
+for i=1:5; rs = single(tom_rotate_mod(slice,tilts(i))>b_cut); sum_slice = sum_slice + rs; pr = ifftshift(permute(repmat(rs,[1,1,16]),[1,3,2])); slice_idx{i} = find(pr>0); end
+bin_slice = sum_slice>0; slice_wei = zeros(16,16,'single'); slice_wei(bin_slice)=1./sum_slice(bin_slice);
+slice_weight = ifftshift(permute(repmat(slice_wei,[1,1,16]),[1,3,2]));
+freq_array = ifftshift(sg_frequencyarray(zeros([16 16 16],'single'),pixelsize));
+freq_1d_full = sg_frequencyarray(zeros(1,full_size),pixelsize);
+freq_1d_crop_full = sg_frequencyarray(zeros(1,tmpl_size),pixelsize);
+freq_1d_crop = freq_1d_crop_full(tmpl_cen:tmpl_size);
+fcrop_idx = false(1,full_size); fcrop_idx(1:tmpl_size)=true; fcrop_idx = circshift(fcrop_idx,[0,-floor(tmpl_size/2)]);
+pshift = zeros(5,full_size);
+full_freq = repmat(freq_1d_full,[5,1]);
+def_array = repmat(defocus,[1,full_size]);
+full_ctf = abs(sg_ctf(def_array,pshift,famp,cs,evk,full_freq));
+f_idx = repmat(fcrop_idx,[5,1]);
+ft_ctf = fft(full_ctf,[],2);
+crop_ft_ctf = reshape(ft_ctf(f_idx),[5,tmpl_size]).*(tmpl_size/full_size);
+crop_ctf_full = real(ifft(crop_ft_ctf,[],2));
+crop_ctf = crop_ctf_full(:,tmpl_cen:tmpl_size);
+ctf_filt = zeros([16 16 16],'single');
+for i=1:5; F = griddedInterpolant(freq_1d_crop,crop_ctf(i,:),'cubic','none'); iv = F(freq_array(slice_idx{i})); ctf_filt(slice_idx{i}) = ctf_filt(slice_idx{i}) + iv; end
+ctf_filt(isnan(ctf_filt)) = 0;
+ctf_filt = ctf_filt.*slice_weight;
+save('ctf3d_oracle.mat','ctf_filt','crop_ctf','freq_1d_crop','freq_array','slice_weight','-v7');
