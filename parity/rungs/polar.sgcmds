@@ -1,0 +1,6 @@
+% M6 polar-unwrap oracle — tom_cart2polar (bundled). 32x32 image.
+% One statement per line. Run:  ./oracle_console.sh rungs/polar.sgcmds dumps/polar
+[X,Y] = ndgrid(1:32,1:32);
+img = single(exp(-((X-16.5).^2+(Y-16.5).^2)/40) + 0.2*sin(X/2).*cos(Y/3) + 0.1*X/32);
+pol = tom_cart2polar(img);
+save('polar_oracle.mat','img','pol','-v7');
