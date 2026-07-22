@@ -1,0 +1,22 @@
+% M2 combined-filter oracle — generate_tm_filters product in the ifftshifted (FFT) layout.
+% Builds wedge (shift=true), 3D bandpass, exposure, then tmpl_filt = wedge.*bpf.*exp.
+% One statement per line. Run:  ./oracle_console.sh rungs/combine.sgcmds dumps/combine
+tilts = single([-60 -30 0 30 60]);
+exposure = single([3.5 7 10.5 14 17.5]);
+b_cut = exp(-2);
+slice = zeros(16,16,'single'); slice(:,floor(16/2)+1) = 1;
+sum_slice = zeros(16,16,'single'); slice_idx = cell(5,1);
+for i=1:5; rs = single(tom_rotate_mod(slice,tilts(i))>b_cut); sum_slice = sum_slice + rs; pr = ifftshift(permute(repmat(rs,[1,1,16]),[1,3,2])); slice_idx{i} = find(pr>0); end
+bin_slice = sum_slice>0;
+slice_wei = zeros(16,16,'single'); slice_wei(bin_slice)=1./sum_slice(bin_slice);
+bin_wedge = ifftshift(single(permute(repmat(bin_slice,[1,1,16]),[1,3,2])));
+wedge_weight = ifftshift(permute(repmat(slice_wei,[1,1,16]),[1,3,2]));
+radius = 8; f_radius = (0:radius)./radius; bpf1d = sg_bandpass_filter_1d(radius,6,2,1,1);
+tmpl_bpf = interp1(f_radius,bpf1d,ifftshift(sg_frequencyarray(zeros([16 16 16],'single'),0.5)),'pchip',0);
+tmpl_bpf = tmpl_bpf.*(tmpl_bpf>exp(-2));
+freq_array = ifftshift(sg_frequencyarray(zeros([16 16 16],'single'),1.96));
+a=0.245; b=-1.665; c=2.81; exp_filt = zeros([16 16 16],'single');
+for i=1:5; tf = freq_array(slice_idx{i}); exp_filt(slice_idx{i}) = exp_filt(slice_idx{i}) + exp((-exposure(i))./(2.*((a.*(tf.^b))+c))); end
+exp_filt = exp_filt.*wedge_weight;
+tmpl_filt = bin_wedge.*tmpl_bpf.*exp_filt;
+save('combine_oracle.mat','bin_wedge','tmpl_bpf','exp_filt','tmpl_filt','freq_array','wedge_weight','-v7');

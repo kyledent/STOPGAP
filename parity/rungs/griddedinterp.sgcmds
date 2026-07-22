@@ -1,0 +1,9 @@
+% M2 oracle — MATLAB griddedInterpolant(...,'cubic') on a uniform grid (= Keys a=-1/2
+% cubic convolution with linear-extrapolation ghost boundary). One statement per line.
+% Run:  ./oracle_console.sh rungs/griddedinterp.sgcmds dumps/gi
+x = single(0:0.05:1);
+y = single(sin(2*pi*x) + 0.3*x);
+F = griddedInterpolant(x, y, 'cubic', 'none');
+q = single(0.005:0.011:0.995);
+yi = F(q);
+save('gi_oracle.mat','x','y','q','yi','-v7');

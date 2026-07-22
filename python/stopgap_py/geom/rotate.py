@@ -111,3 +111,50 @@ def rotate_vol(vol, eulers, center=None, mode: str = "linear"):
 
     out = xp.where(valid, out, xp.asarray(0, dtype=backend.FLOAT))
     return out.astype(backend.FLOAT)
+
+
+def rotate_2d(img, angle_deg, center=None):
+    """Rotate a 2D image by ``angle_deg`` (degrees). Faithful to ``tom_rotate_mod``.
+
+    The 2D path of ``tom_rotatec`` uses **plain trig** (no cardinal-angle table — that is
+    3D-only), center ``floor(size/2)`` (0-based), a bilinear R^T pull-map, and hard
+    out-of-bounds → 0. ``R = [[cos, -sin], [sin, cos]]``.
+    """
+    xp = backend.xp
+    img = xp.asarray(img, dtype=backend.FLOAT)
+    if img.ndim != 2:
+        raise ValueError("rotate_2d expects a 2D image")
+    sx, sy = int(img.shape[0]), int(img.shape[1])
+
+    phi = np.radians(float(angle_deg))
+    c, s = np.float32(np.cos(phi)), np.float32(np.sin(phi))
+    cx, cy = (sx // 2, sy // 2) if center is None else (float(center[0]), float(center[1]))
+
+    ix = xp.arange(sx, dtype=backend.FLOAT)
+    iy = xp.arange(sy, dtype=backend.FLOAT)
+    pi, pj = xp.meshgrid(ix - cx, iy - cy, indexing="ij")
+
+    # r = c + R^T (p - c): r_x = cx + cos*pi + sin*pj ; r_y = cy - sin*pi + cos*pj
+    rx = cx + c * pi + s * pj
+    ry = cy - s * pi + c * pj
+    valid = (rx >= 0) & (rx <= sx - 1) & (ry >= 0) & (ry <= sy - 1)
+
+    rxc = xp.clip(rx, 0, sx - 1)
+    ryc = xp.clip(ry, 0, sy - 1)
+    fx = xp.floor(rxc).astype(xp.int64)
+    fy = xp.floor(ryc).astype(xp.int64)
+    vx2 = rxc - fx
+    vy2 = ryc - fy
+    fx1 = xp.minimum(fx + 1, sx - 1)
+    fy1 = xp.minimum(fy + 1, sy - 1)
+
+    v00 = img[fx, fy]
+    v10 = img[fx1, fy]
+    v01 = img[fx, fy1]
+    v11 = img[fx1, fy1]
+    aa = v00 + (v10 - v00) * vx2
+    bb = v01 + (v11 - v01) * vx2
+    out = aa + (bb - aa) * vy2
+
+    out = xp.where(valid, out, xp.asarray(0, dtype=backend.FLOAT))
+    return out.astype(backend.FLOAT)

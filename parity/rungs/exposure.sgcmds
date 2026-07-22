@@ -1,0 +1,21 @@
+% M2 exposure oracle — generate_exposure_filter_slices body inlined (cubic box, shift=false).
+% Rebuilds the wedge slice_idx + wedge_weight, a physical freq_array, then deposits
+% the Grant-Grigorieff per-tilt attenuation. One statement per line.
+% Run:  ./oracle_console.sh rungs/exposure.sgcmds dumps/exposure
+tilts = single([-60 -30 0 30 60]);
+exposure = single([3.5 7 10.5 14 17.5]);
+b_cut = exp(-2);
+slice = zeros(16,16,'single');
+slice(:,floor(16/2)+1) = 1;
+sum_slice = zeros(16,16,'single');
+slice_idx = cell(5,1);
+for i=1:5; rs = single(tom_rotate_mod(slice,tilts(i))>b_cut); sum_slice = sum_slice + rs; slice_idx{i} = find(permute(repmat(rs,[1,1,16]),[1,3,2])>0); end
+bin_slice = sum_slice>0;
+slice_wei = zeros(16,16,'single'); slice_wei(bin_slice)=1./sum_slice(bin_slice);
+wedge_weight = permute(repmat(slice_wei,[1,1,16]),[1,3,2]);
+freq_array = sg_frequencyarray(zeros([16 16 16],'single'),1.96);
+a = 0.245; b = -1.665; c = 2.81;
+exp_filt = zeros([16 16 16],'single');
+for i=1:5; tf = freq_array(slice_idx{i}); exp_filt(slice_idx{i}) = exp_filt(slice_idx{i}) + exp((-exposure(i))./(2.*((a.*(tf.^b))+c))); end
+exp_filt = exp_filt.*wedge_weight;
+save('exposure_oracle.mat','exp_filt','freq_array','wedge_weight','-v7');
