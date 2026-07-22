@@ -1,0 +1,18 @@
+% M6 tube_ps oracle — per-particle tps contribution inlined. box 24, tube_radius 8.
+% One statement per line. Run:  ./oracle_console.sh rungs/tube_ps.sgcmds dumps/tube_ps
+[X,Y,Z] = ndgrid(1:24,1:24,1:24);
+subtomo = single(exp(-((X-13).^2+(Y-12).^2+(Z-11).^2)/12) + 0.1*sin(X)+0.05*cos(Y.*Z/15));
+rr = sqrt((X-12.5).^2+(Y-12.5).^2+(Z-12.5).^2); mask = single(rr < 10);
+bpf = interp1((0:12)./12,sg_bandpass_filter_1d(12,9,2,1,1),ifftshift(sg_frequencyarray(zeros([24 24 24],'single'),0.5)),'pchip',0); bpf = bpf.*(bpf>exp(-2));
+x=1.5; y=-2.25; z=0.75; phi=30; psi=45; the=60; boxsize=24; tube_radius=8;
+tube_edge = 2*tube_radius+boxsize; r = tube_edge/2; a = tube_edge*2;
+s1=tube_edge-boxsize+1; e1=tube_edge; s2=((tube_edge-boxsize)/2)+1; e2=s2+boxsize-1;
+sub = sg_rotate_vol(sg_shift_vol(subtomo,[-x,-y,-z]),[-psi,-phi,-the],[],'cubic');
+sub = (sub-mean(sub(:)))./std(sub(:));
+sub = permute(sub,[3,2,1]);
+filt = real(ifftn(fftn(sub).*bpf)); filt = (filt-mean(filt(:)))./std(filt(:));
+sub = sub.*mask; filt = filt.*mask;
+amp_unfilt = zeros(boxsize,a,r); amp_filt = zeros(boxsize,a,r);
+vols = {sub, filt};
+for jj=1:2; uw = zeros(r,a,boxsize); for k=1:boxsize; ts=zeros(tube_edge,tube_edge); ts(s1:e1,s2:e2)=vols{jj}(:,:,k); ps=tom_cart2polar(ts); ps=circshift(ps,[0 (a/2)]); uw(:,:,k)=ps; end; uw=permute(uw,[3,2,1]); tmp=zeros(boxsize,a,r); for k=1:r; tmp(:,:,k)=abs(ifftshift(fft2(uw(:,:,k)))); end; if jj==1; amp_unfilt=tmp; else; amp_filt=tmp; end; end
+save('tube_ps_oracle.mat','subtomo','mask','bpf','amp_unfilt','amp_filt','-v7');

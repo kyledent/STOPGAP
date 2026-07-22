@@ -1,0 +1,7 @@
+% M6 PCA-SVD oracle — svd of a covariance matrix (n_vox x n_subtomos). Deterministic.
+% One statement per line. Run:  ./oracle_console.sh rungs/pca_svd.sgcmds dumps/pca_svd
+rng(7,'twister');
+covar = single(randn(60,8));
+[U,S,V] = svd(covar,'econ');
+sv = diag(S);
+save('pca_svd_oracle.mat','covar','U','sv','-v7');
