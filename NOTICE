@@ -1,0 +1,33 @@
+STOPGAP-python
+==============
+
+STOPGAP-python is a derivative work: a faithful Python + GPU (CuPy)
+reimplementation of STOPGAP, created for research purposes.
+
+Upstream work
+-------------
+STOPGAP — subtomogram averaging in MATLAB.
+  Author:  William Wan (wan-lab-vanderbilt)
+  Source:  https://github.com/wan-lab-vanderbilt/STOPGAP
+  Version reimplemented here: 0.7.5
+  License: GNU General Public License v3.0 or later
+
+Algorithm reference:
+  Wan, W. et al. (2024). STOPGAP: a software package for template matching and
+  subtomogram averaging. Acta Cryst. D. doi:10.1107/S205979832400295X
+
+Licensing
+---------
+STOPGAP is licensed GPL-3.0. As a derivative work, STOPGAP-python is likewise
+licensed under the GNU General Public License, version 3 or (at your option) any
+later version. See the LICENSE file for the full text. The copyleft is inherited,
+not chosen incidentally.
+
+This reimplementation reproduces STOPGAP's algorithms and numerical conventions
+(ZXZ Euler geometry, FLCF scoring, missing-wedge / CTF / exposure filtering, the
+gold-standard averaging and FSC/FOM weighting, PCA classification, and the
+template-matching pipeline). It contains no copied source lines from upstream; it
+is an independent Python/CuPy implementation written from a source-level study of
+the MATLAB code, and is validated for numerical parity against a MATLAB oracle.
+
+STOPGAP-python is not endorsed by or affiliated with the STOPGAP authors.

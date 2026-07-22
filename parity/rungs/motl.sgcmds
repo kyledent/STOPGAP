@@ -1,0 +1,21 @@
+% M1 motl I/O oracle — sg_motl_write2 on a known struct (varied magnitudes/signs).
+% One statement per line. Run:  ./oracle_console.sh rungs/motl.sgcmds dumps/motl
+motl = sg_initialize_motl2(3);
+motl.motl_idx = int32([1;2;3]);
+motl.tomo_num = int32([5;5;7]);
+motl.object = int32([1;1;2]);
+motl.subtomo_num = int32([10;11;120]);
+motl.halfset = {'A';'B';'A'};
+motl.orig_x = single([100.5;200.25;-30.75]);
+motl.orig_y = single([12.0;-4.3333;512.9999]);
+motl.orig_z = single([1.0;2.0;3.0]);
+motl.score = single([0.1234;0.9;-0.05]);
+motl.x_shift = single([0.5;-1.25;2.0]);
+motl.y_shift = single([0;0;0]);
+motl.z_shift = single([-0.1;0.2;0.3333]);
+motl.phi = single([0;37.5;-45]);
+motl.psi = single([90;12;130]);
+motl.the = single([0;84;22]);
+motl.class = int32([1;2;1]);
+sg_motl_write2('motl_oracle.star', motl);
+save('motl_oracle.mat','motl','-v7');

@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.venv/
+
+# Parity fixtures & oracle dumps — large, regenerable, kept on scratch not git
+parity/fixtures/
+parity/dumps/
+*.mrc
+*.mrcs
+*.em
+*.mat
+!parity/**/*.example.mrc
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store

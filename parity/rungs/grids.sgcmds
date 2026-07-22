@@ -1,0 +1,11 @@
+% M1 grids/shift oracle — sg_frequencyarray / sg_distancearray / sg_shift_vol.
+% One statement per line. Run:  ./oracle_console.sh rungs/grids.sgcmds dumps/grids
+img = zeros(12,10,8,'single');
+freq_half = sg_frequencyarray(img,0.5);
+freq_phys = sg_frequencyarray(img,1.96);
+dist = sg_distancearray(img,1);
+[X,Y,Z] = ndgrid(1:16,1:16,1:16);
+vol = single(sin(X/3) + cos(Y/4) + Z/16 + 0.1*X);
+shift_int = sg_shift_vol(vol,[2 -3 1]);
+shift_sub = sg_shift_vol(vol,[1.5 0.25 -2.75]);
+save('grids_oracle.mat','freq_half','freq_phys','dist','vol','shift_int','shift_sub','-v7');

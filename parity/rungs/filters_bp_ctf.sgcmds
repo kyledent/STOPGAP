@@ -1,0 +1,14 @@
+% M2 oracle — bandpass (1D + 3D) and CTF. sg_bandpass_filter_1d / sg_ctf are bundled;
+% the 3D bandpass body (calculate_3d_bandpass_filter) is inlined from bundled primitives.
+% One statement per line. Run:  ./oracle_console.sh rungs/filters_bp_ctf.sgcmds dumps/filters
+bpf1d = sg_bandpass_filter_1d(32, 8, 3, 2, 2);
+f = single(0:0.0005:0.3);
+ctf = sg_ctf(3.0, 0, 0.07, 2.7, 300, f);
+ctf_ph = sg_ctf(2.5, 30, 0.1, 2.7, 300, f);
+radius = ceil(24/2);
+f_radius = (0:radius)./radius;
+bpf1d_24 = sg_bandpass_filter_1d(radius, 8, 3, 2, 2);
+temp_f = ifftshift(sg_frequencyarray(zeros([24 24 24],'single'),0.5));
+bpf3d = interp1(f_radius, bpf1d_24, temp_f, 'pchip', 0);
+bpf3d = bpf3d.*(bpf3d>exp(-2));
+save('filters_bp_ctf.mat','bpf1d','f','ctf','ctf_ph','bpf3d','-v7');

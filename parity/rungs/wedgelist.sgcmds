@@ -1,0 +1,26 @@
+% M1 wedgelist I/O oracle — sg_wedgelist_write on a 2-tomo compact struct.
+% One statement per line. Run:  ./oracle_console.sh rungs/wedgelist.sgcmds dumps/wedgelist
+wl(1).tomo_num = single(1);
+wl(1).pixelsize = single(1.96);
+wl(1).tomo_x = single(1024); wl(1).tomo_y = single(1024); wl(1).tomo_z = single(512);
+wl(1).z_shift = single(0);
+wl(1).tilt_angle = single([-6;-3;0;3;6]);
+wl(1).defocus1 = single([30000;30100;30200;30300;30400]);
+wl(1).defocus2 = single([29000;29100;29200;29300;29400]);
+wl(1).astig_ang = single([10;10;10;10;10]);
+wl(1).pshift = single([0;0;0;0;0]);
+wl(1).exposure = single([3.5;7;10.5;14;17.5]);
+wl(1).voltage = single(300); wl(1).amp_contrast = single(0.07); wl(1).cs = single(2.7);
+wl(2).tomo_num = single(2);
+wl(2).pixelsize = single(1.96);
+wl(2).tomo_x = single(1024); wl(2).tomo_y = single(1024); wl(2).tomo_z = single(512);
+wl(2).z_shift = single(0);
+wl(2).tilt_angle = single([-9;0;9]);
+wl(2).defocus1 = single([40000;40100;40200]);
+wl(2).defocus2 = single([39000;39100;39200]);
+wl(2).astig_ang = single([20;20;20]);
+wl(2).pshift = single([0;0;0]);
+wl(2).exposure = single([3;6;9]);
+wl(2).voltage = single(300); wl(2).amp_contrast = single(0.07); wl(2).cs = single(2.7);
+sg_wedgelist_write('wl_oracle.star', wl);
+save('wl_oracle.mat','wl','-v7');

@@ -1,0 +1,9 @@
+% M1 rotation oracle — sg_rotate_vol (tom_rotatec trilinear) on a deterministic phantom.
+% One statement per line (console evals line-by-line).
+% Run:  ./oracle_console.sh rungs/rotate.sgcmds dumps/rotate
+[X,Y,Z] = ndgrid(1:16,1:16,1:16);
+vol = single(sin(X/3) + cos(Y/4) + Z/16 + 0.1*X);
+rvol_gen = sg_rotate_vol(vol,[37 12 84]);
+rvol_card = sg_rotate_vol(vol,[30 45 90]);
+rvol_id = sg_rotate_vol(vol,[0 0 0]);
+save('rotate_oracle.mat','vol','rvol_gen','rvol_card','rvol_id','-v7');

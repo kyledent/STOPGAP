@@ -1,0 +1,10 @@
+% M1 geometry oracle — sg_euler2matrix / sg_matrix2euler at cardinal + generic angles.
+% NOTE: the sg_toolbox console evals ONE LINE AT A TIME (input() per line) — every
+% statement here must be a single line (one-line for-loops are fine).
+% Run:  ./oracle_console.sh rungs/euler.sgcmds dumps/euler
+angs = [0 0 0; 37 12 84; -45 130 22; 30 45 90; 0 90 0; 135 225 60];
+R = zeros(3,3,size(angs,1));
+for i=1:size(angs,1); R(:,:,i) = sg_euler2matrix(angs(i,1),angs(i,2),angs(i,3)); end
+E = zeros(size(angs));
+for i=1:size(angs,1); [p,s,t] = sg_matrix2euler(R(:,:,i)); E(i,:) = [p s t]; end
+save('euler_oracle.mat','angs','R','E','-v7');
