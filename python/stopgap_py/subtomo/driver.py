@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Part of STOPGAP-python, a derivative work of STOPGAP (W. Wan, wan-lab-vanderbilt).
+"""In-process subtomogram-alignment driver (M7b).
+
+Chains the oracle-validated pieces — cone search (`angles`), euler composition, subtomo
+FLCF scoring (`align`) — into one runnable alignment iteration, replacing STOPGAP's
+per-rank filesystem-synchronized loop. Data stays GPU-resident; there is no MPI, no
+touch-file coordination. Single-process; batch/multi-GPU is an M7a/M7d concern.
+
+One iteration: for each particle, build the cone search grid, compose it onto the
+particle's current orientation, score every candidate against the reference for its
+half-set, and write the best-scoring orientation + FLCF-peak shift + score into a new
+motive list (``write_splitmotl`` semantics).
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from ..constants import MOTL_FIELDS
+from .align import best_candidate, prepare_subtomo, score_candidates
+from .angles import calculate_cone_angle_list, compose_search_eulers
+
+
+def align_iteration(allmotl, subtomos, refs, mask, ccmask, rfilt, pfilt, bpf,
+                    angincr, angiter, phi_angincr, phi_angiter, boxsize,
+                    cone_search_type="complete"):
+    """Run one alignment iteration → a new motl dict (struct-of-arrays).
+
+    ``allmotl``  : motl dict (per-particle rows, one entry each).
+    ``subtomos`` : ``{subtomo_num: volume}``.
+    ``refs``     : ``{'A': volA, 'B': volB}`` (or ``{'A': vol}`` used for both).
+    ``mask``/``ccmask``/``rfilt``/``pfilt``/``bpf`` : shared filters/masks (centred layout).
+    """
+    n = len(allmotl["motl_idx"])
+    anglist = calculate_cone_angle_list(angincr, angiter, phi_angincr, phi_angiter,
+                                        cone_search_type)
+    new = {f: np.array(allmotl[f], copy=True) for f in MOTL_FIELDS}
+
+    for i in range(n):
+        phi0 = float(allmotl["phi"][i])
+        psi0 = float(allmotl["psi"][i])
+        the0 = float(allmotl["the"][i])
+        cphi, cpsi, cthe = compose_search_eulers(anglist, phi0, psi0, the0)
+        eulers = list(zip(cphi, cpsi, cthe))
+
+        half = str(allmotl["halfset"][i])
+        ref = refs.get(half, refs["A"])
+        sub = subtomos[int(allmotl["subtomo_num"][i])]
+
+        cs, cs2 = prepare_subtomo(sub, pfilt, bpf)
+        scored = score_candidates(cs, cs2, ref, mask, ccmask, rfilt, bpf, eulers, boxsize)
+        b = best_candidate(scored)
+        score_b, shift_b = scored[b]
+
+        new["phi"][i] = cphi[b]
+        new["psi"][i] = cpsi[b]
+        new["the"][i] = cthe[b]
+        new["x_shift"][i] = shift_b[0]
+        new["y_shift"][i] = shift_b[1]
+        new["z_shift"][i] = shift_b[2]
+        new["score"][i] = score_b
+
+    return new
