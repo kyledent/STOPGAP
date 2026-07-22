@@ -1,0 +1,16 @@
+% M6 extraction oracle — extract_parse_subtomo_positions + extract loop inlined.
+% 40^3 tomogram, 3 positions incl. an edge (clamping/zero-pad), boxsize 16.
+% One statement per line. Run:  ./oracle_console.sh rungs/extract.sgcmds dumps/extract
+[GX,GY,GZ] = ndgrid(1:40,1:40,1:40);
+tomo = single(sin(GX/3) + cos(GY/4) + GZ/40 + 0.2*GX);
+boxsize = 16; tomo_size = [40;40;40];
+positions = [20.4 20.6 20.2; 5.2 30.9 25.1; 38.5 8.5 12.5]';
+n = 3;
+tc = floor(positions);
+es = tc - floor(boxsize/2); ee = es + boxsize - 1;
+ss = ones(3,n); se = ones(3,n).*boxsize;
+d_start = 1-es; dsi = d_start>0; ss(dsi) = ss(dsi) + d_start(dsi); es(dsi) = 1;
+end_array = repmat(tomo_size,[1,n]); d_end = end_array - ee; dei = d_end<0; ee(dei) = end_array(dei); se(dei) = se(dei) + d_end(dei);
+subs = zeros(16,16,16,n,'single');
+for i=1:n; sub = zeros(16,16,16); ext = double(tomo(es(1,i):ee(1,i),es(2,i):ee(2,i),es(3,i):ee(3,i))); ext = (ext-mean(ext(:)))./std(ext(:)); sub(ss(1,i):se(1,i),ss(2,i):se(2,i),ss(3,i):se(3,i)) = ext; subs(:,:,:,i) = single(sub); end
+save('extract_oracle.mat','tomo','positions','es','ee','ss','se','subs','-v7');

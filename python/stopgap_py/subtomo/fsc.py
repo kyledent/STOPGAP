@@ -7,8 +7,8 @@ mask-artifact correction (phase randomization beyond a cutoff, à la Chen et al.
 on MATLAB's ``randperm`` RNG (DIVERGENCE D-14 class) and is provided separately as a
 statistically-equivalent estimate.
 
-Only ``symmetry='C1'`` (no symmetrization) is handled here; point-group symmetrization
-(``sg_symmetrize_volume``) is a later addition.
+Point-group symmetrization (``C1``/``Cn``/``Dn`` via :mod:`stopgap_py.geom.symmetry`) is
+applied to both references before the correlation.
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import numpy as np
 
 from .. import backend
 from ..geom.grids import distance_array
+from ..geom.symmetry import symmetrize_volume
 
 
 def _shell_masks(shape, n_shells, xp):
@@ -30,13 +31,11 @@ def fsc(ref_a, ref_b, mask, symmetry="C1"):
     """Masked Fourier Shell Correlation curve (length ``floor(box/2)``). Deterministic.
 
     ``fsc[i] = Re( sum_shell(A*conj(B)) / sqrt(sum|A|^2 * sum|B|^2) )`` with ``A,B`` the
-    FFTs of the mask-multiplied (symmetrized) references.
+    FFTs of the mask-multiplied (symmetrized) references. ``symmetry`` in ``C1``/``Cn``/``Dn``.
     """
-    if symmetry not in ("C1", "c1", 1, None):
-        raise NotImplementedError("only C1 (no symmetrization) is ported so far")
     xp = backend.xp
-    a = xp.asarray(ref_a, dtype=backend.FLOAT)
-    b = xp.asarray(ref_b, dtype=backend.FLOAT)
+    a = symmetrize_volume(xp.asarray(ref_a, dtype=backend.FLOAT), symmetry)
+    b = symmetrize_volume(xp.asarray(ref_b, dtype=backend.FLOAT), symmetry)
     mask = xp.asarray(mask, dtype=backend.FLOAT)
     n_shells = int(np.floor(a.shape[0]) // 2)
     masks = _shell_masks(a.shape, n_shells, xp)

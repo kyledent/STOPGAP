@@ -1,0 +1,12 @@
+% M5 FOM-weighting oracle — apply_fom_weighting body inlined. One statement per line.
+% Run:  ./oracle_console.sh rungs/fom.sgcmds dumps/fom
+[X,Y,Z] = ndgrid(1:24,1:24,1:24);
+refA = single(exp(-((X-12.5).^2+(Y-12.5).^2+(Z-12.5).^2)/12) + 0.1*sin(X));
+refB = refA + single(0.05*cos(Y));
+fsc = single([1 1 0.99 0.97 0.9 0.6 0.3 0.1 0.02 0 0 0]);
+Cref = real(sqrt((2.*abs(fsc))./(1+abs(fsc))));
+r = sg_distancearray(refA,1);
+filter = interp1(0:numel(fsc)-1,Cref,r,'pchip',0);
+fom_avg = (refA + refB)./2;
+fom_avg = real(ifftn(fftn(fom_avg).*ifftshift(filter)));
+save('fom_oracle.mat','refA','refB','fsc','fom_avg','-v7');

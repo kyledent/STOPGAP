@@ -15,7 +15,67 @@ roll-off ``lpf``:
 """
 from __future__ import annotations
 
+import numpy as np
+
 from .. import backend
+from ..geom.rotate import rotate_vol
+from ..geom.shift import shift_vol
+
+
+def _znorm(v, xp):
+    return (v - v.mean()) / v.std(ddof=1)          # MATLAB std -> N-1
+
+
+def accumulate_particle(subtomo, shift, euler, pfilt, lpf, rfilt):
+    """Per-particle averaging contribution → (aligned_subtomo, rotated_wfilt).
+
+    Faithful to the inner loop of ``parallel_average.m`` (no supersampling): filter the
+    subtomo (``ifftshift(pfilt*lpf)``), z-normalize, bring it into the reference frame
+    (``shift[-x,-y,-z]`` **then** rotate ``[-psi,-phi,-the]``), renormalize; and rotate the
+    reference filter ``rfilt`` by the same ``[-psi,-phi,-the]`` for the weight accumulator.
+    ``pfilt``/``lpf``/``rfilt`` are in the centred layout.
+    """
+    xp = backend.xp
+    subtomo = xp.asarray(subtomo, dtype=backend.FLOAT)
+    pfilt = xp.asarray(pfilt, dtype=backend.FLOAT)
+    lpf = xp.asarray(lpf, dtype=backend.FLOAT)
+    rfilt = xp.asarray(rfilt, dtype=backend.FLOAT)
+    x, y, z = (float(v) for v in shift)
+    phi, psi, the = (float(v) for v in euler)
+
+    sub = xp.real(xp.fft.ifftn(xp.fft.fftn(subtomo) * xp.fft.ifftshift(pfilt * lpf)))
+    sub = _znorm(sub, xp)
+    sub = rotate_vol(shift_vol(sub, [-x, -y, -z]), [-psi, -phi, -the])
+    sub = _znorm(sub, xp)
+
+    rot_wfilt = rotate_vol(rfilt, [-psi, -phi, -the])
+    return sub.astype(backend.FLOAT), rot_wfilt.astype(backend.FLOAT)
+
+
+def apply_fom_weighting(ref_a, ref_b, fsc_curve):
+    """FOM-weighted combined map. ``apply_fom_weighting.m``.
+
+    ``Cref = sqrt(2|FSC| / (1+|FSC|))`` interpolated (pchip, 0 outside) onto the radial
+    distance grid, applied to ``(A+B)/2`` in Fourier space.
+    """
+    from scipy.interpolate import PchipInterpolator
+
+    from ..geom.grids import distance_array
+
+    xp = backend.xp
+    a = xp.asarray(ref_a, dtype=backend.FLOAT)
+    b = xp.asarray(ref_b, dtype=backend.FLOAT)
+    fsc_curve = np.asarray(fsc_curve, dtype=np.float64).ravel()
+    cref = np.real(np.sqrt((2 * np.abs(fsc_curve)) / (1 + np.abs(fsc_curve))))
+
+    r = backend.to_numpy(distance_array(a.shape, 1)).astype(np.float64)   # centred
+    filt = PchipInterpolator(np.arange(cref.size), cref, extrapolate=False)(r)
+    filt = np.nan_to_num(filt, nan=0.0)                                   # interp1(...,0)
+    filt = backend.asarray(filt.astype(np.float32))
+
+    fom = (a + b) / 2
+    fom = xp.real(xp.fft.ifftn(xp.fft.fftn(fom) * xp.fft.ifftshift(filt)))
+    return fom.astype(backend.FLOAT)
 
 
 def fourier_reweight(ref, wfilt, cube_mask, lpf, fthresh):

@@ -1,0 +1,16 @@
+% M5 averaging-accumulation oracle — parallel_average per-particle contribution inlined
+% (no supersampling). subtomo aligned to ref frame + rotated rfilt. box 24.
+% One statement per line. Run:  ./oracle_console.sh rungs/accumulate.sgcmds dumps/accumulate
+[X,Y,Z] = ndgrid(1:24,1:24,1:24);
+subtomo = single(exp(-((X-14).^2+(Y-11).^2+(Z-13).^2)/10) + 0.1*sin(X) + 0.05*cos(Y));
+rr = sqrt((X-12.5).^2+(Y-12.5).^2+(Z-12.5).^2);
+pfilt = single(exp(-(rr.^2)/70)); pfilt(pfilt<exp(-2))=0;
+rfilt = single(exp(-(rr.^2)/50)); rfilt(rfilt<exp(-2))=0;
+lpf_rad = floor(24/2)-1; lpf = single(sg_sphere([24 24 24],lpf_rad));
+x = 1.5; y = -2.25; z = 0.75; phi = 30; psi = 45; the = 60;
+sub = real(ifftn(fftn(subtomo).*ifftshift(pfilt.*lpf)));
+sub = (sub - mean(sub(:)))./std(sub(:));
+sub = sg_rotate_vol(sg_shift_vol(sub,[-x,-y,-z]),[-psi,-phi,-the],[],'linear');
+sub = (sub - mean(sub(:)))./std(sub(:));
+rot_wfilt = sg_rotate_vol(rfilt,[-psi,-phi,-the],[],'linear');
+save('accumulate_oracle.mat','subtomo','pfilt','rfilt','lpf','sub','rot_wfilt','-v7');

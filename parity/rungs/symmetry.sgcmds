@@ -1,0 +1,9 @@
+% M5/M6 symmetrization oracle — sg_symmetrize_volume (bundled) for C3/C4/C5/D2. box 24.
+% One statement per line. Run:  ./oracle_console.sh rungs/symmetry.sgcmds dumps/symmetry
+[X,Y,Z] = ndgrid(1:24,1:24,1:24);
+vol = single(exp(-((X-15).^2+(Y-11).^2+(Z-12.5).^2)/12) + 0.1*sin(X) + 0.05*cos(Y.*Z/20));
+symC3 = sg_symmetrize_volume(vol,'C3');
+symC4 = sg_symmetrize_volume(vol,'C4');
+symC5 = sg_symmetrize_volume(vol,'C5');
+symD2 = sg_symmetrize_volume(vol,'D2');
+save('symmetry_oracle.mat','vol','symC3','symC4','symC5','symD2','-v7');
