@@ -66,3 +66,73 @@ def score_candidates(conj_sub, conj_sub2, ref, mask, ccmask, rfilt, bpf, eulers,
 def best_candidate(scored):
     """Index of the highest-scoring candidate."""
     return int(np.argmax([s for s, _ in scored]))
+
+
+def score_orientation_max(conj_sub, conj_sub2, ref, mask, ccmask, rfilt, bpf, euler):
+    """Fast score for one orientation: max FLCF within the rotated CC-mask, on the GPU.
+
+    Returns a device scalar (no host round-trip / no subpixel) — for *ranking* orientations
+    in a coarse search (D-16). The winner is subpixel-refined separately.
+    """
+    xp = backend.xp
+    r, m, rcc = rotate_many([ref, mask, ccmask], euler)
+    r = xp.real(xp.fft.ifftn(xp.fft.fftn(r) * rfilt * bpf))
+    r, _ = normalize_under_mask(r, m)
+    sm = calculate_flcf(r, m, conj_sub, conj_sub2)
+    return (sm * (rcc > 0)).max()
+
+
+def build_reference_bank(ref, mask, ccmask, rfilt, bpf, eulers):
+    """Precompute the rotated/filtered reference FFTs for a shared orientation grid (D-16).
+
+    For a global search all particles share the same candidate orientations, so the
+    reference rotations + FFTs are done ONCE here instead of per particle. Returns a list of
+    ``(FT_mref, FT_mask, n_pix, rccmask_bool)`` — one per euler.
+    """
+    xp = backend.xp
+    rfilt = xp.asarray(rfilt, dtype=backend.FLOAT); bpf = xp.asarray(bpf, dtype=backend.FLOAT)
+    bank = []
+    for e in eulers:
+        r, m, rcc = rotate_many([ref, mask, ccmask], e)
+        r = xp.real(xp.fft.ifftn(xp.fft.fftn(r) * rfilt * bpf))
+        r, npix = normalize_under_mask(r, m)
+        bank.append((xp.fft.fftn(r).astype(backend.COMPLEX),
+                     xp.fft.fftn(m).astype(backend.COMPLEX), npix, rcc > 0))
+    return bank
+
+
+def align_subtomo_to_bank(conj_sub, conj_sub2, bank, boxsize):
+    """Align one subtomo against a precomputed reference bank → (best_idx, score).
+
+    Score = max FLCF within the (per-orientation) rotated CC-mask; ranked on the GPU with a
+    single host transfer for the argmax.
+    """
+    xp = backend.xp
+    box = (int(boxsize),) * 3 if np.isscalar(boxsize) else tuple(int(b) for b in boxsize)
+    cen = tuple(b // 2 + 1 for b in box)
+    scores = xp.empty(len(bank), dtype=backend.FLOAT)
+    for i, (ftr, ftm, npix, rcc) in enumerate(bank):
+        num = xp.real(xp.fft.ifftn(ftr * conj_sub))
+        sa = xp.real(xp.fft.ifftn(ftm * conj_sub2)) / npix
+        sb = (xp.real(xp.fft.ifftn(ftm * conj_sub)) / npix) ** 2
+        cc = xp.real(num / (npix * xp.sqrt((sa - sb).astype(backend.COMPLEX))))
+        cc = cc[::-1, ::-1, ::-1]
+        cc = xp.roll(cc, cen, axis=(0, 1, 2))
+        scores[i] = (cc * rcc).max()
+    return int(backend.to_numpy(xp.argmax(scores))), float(backend.to_numpy(scores.max()))
+
+
+def best_orientation_fast(conj_sub, conj_sub2, ref, mask, ccmask, rfilt, bpf, eulers, boxsize):
+    """Rank ``eulers`` by GPU max-score, then subpixel-refine the winner → (euler, score, shift).
+
+    One host transfer for the whole candidate list (stacked argmax) instead of one per
+    candidate; only the best orientation pays for the Hessian subpixel peak.
+    """
+    xp = backend.xp
+    scores = xp.stack([score_orientation_max(conj_sub, conj_sub2, ref, mask, ccmask,
+                                             rfilt, bpf, e) for e in eulers])
+    b = int(backend.to_numpy(xp.argmax(scores)))
+    score_b, shift_b = score_orientation(conj_sub, conj_sub2, ref, mask, ccmask, rfilt, bpf,
+                                         eulers[b], np.array([int(s) // 2 for s in
+                                         ([boxsize] * 3 if np.isscalar(boxsize) else boxsize)]))
+    return eulers[b], score_b, shift_b

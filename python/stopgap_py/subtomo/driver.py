@@ -18,7 +18,8 @@ import numpy as np
 
 from .. import backend
 from ..constants import MOTL_FIELDS
-from .align import best_candidate, prepare_subtomo, score_candidates
+from .align import (align_subtomo_to_bank, best_orientation_fast, build_reference_bank,
+                    prepare_subtomo)
 from .angles import calculate_cone_angle_list, compose_search_eulers
 from .average import accumulate_particle, apply_fom_weighting, fourier_reweight
 from .fsc import fsc as fsc_curve_fn
@@ -51,13 +52,10 @@ def align_iteration(allmotl, subtomos, refs, mask, ccmask, rfilt, pfilt, bpf,
         sub = subtomos[int(allmotl["subtomo_num"][i])]
 
         cs, cs2 = prepare_subtomo(sub, pfilt, bpf)
-        scored = score_candidates(cs, cs2, ref, mask, ccmask, rfilt, bpf, eulers, boxsize)
-        b = best_candidate(scored)
-        score_b, shift_b = scored[b]
+        euler_b, score_b, shift_b = best_orientation_fast(
+            cs, cs2, ref, mask, ccmask, rfilt, bpf, eulers, boxsize)
 
-        new["phi"][i] = cphi[b]
-        new["psi"][i] = cpsi[b]
-        new["the"][i] = cthe[b]
+        new["phi"][i], new["psi"][i], new["the"][i] = euler_b
         new["x_shift"][i] = shift_b[0]
         new["y_shift"][i] = shift_b[1]
         new["z_shift"][i] = shift_b[2]
@@ -111,3 +109,22 @@ def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
     fom = apply_fom_weighting(refs["A"], refs["B"], fsc)
     return {"ref_A": refs["A"], "ref_B": refs["B"], "fom": fom, "fsc": fsc,
             "counts": counts}
+
+
+def global_align_iteration(allmotl, subtomos, ref, mask, ccmask, rfilt, pfilt, bpf,
+                           angincr, angiter, phi_angincr, phi_angiter, boxsize):
+    """De-novo global orientation search: all particles share one angle grid, so the rotated
+    reference bank is built ONCE (D-16) and every particle is scored against it. Sets the
+    best orientation + score (shift left at 0 for the coarse search). Returns a new motl."""
+    anglist = calculate_cone_angle_list(angincr, angiter, phi_angincr, phi_angiter)
+    cphi, cpsi, cthe = compose_search_eulers(anglist, 0.0, 0.0, 0.0)   # onto identity
+    eulers = list(zip(cphi, cpsi, cthe))
+    bank = build_reference_bank(ref, mask, ccmask, rfilt, bpf, eulers)
+
+    new = {f: np.array(allmotl[f], copy=True) for f in MOTL_FIELDS}
+    for i in range(len(allmotl["motl_idx"])):
+        cs, cs2 = prepare_subtomo(subtomos[int(allmotl["subtomo_num"][i])], pfilt, bpf)
+        b, score = align_subtomo_to_bank(cs, cs2, bank, boxsize)
+        new["phi"][i], new["psi"][i], new["the"][i] = eulers[b]
+        new["score"][i] = score
+    return new
