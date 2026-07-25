@@ -2,14 +2,19 @@
 # Part of STOPGAP-python, a derivative work of STOPGAP (W. Wan, wan-lab-vanderbilt).
 """GPU-batched template matching (performance path, decision D-16).
 
-Same result as the serial :func:`stopgap_py.tm.matcher.match_tile` (which is the
-oracle-validated faithful reference), but the per-orientation FLCF FFTs are batched along
-a leading axis into single ``cupy.fft`` calls, and the voxel argmax over orientations is a
-single batched reduction. See ``STOPGAP/PERFORMANCE.md`` (P-3).
+Same result as the serial :func:`stopgap_py.tm.matcher.match_tile` (the oracle-validated
+faithful reference), but the whole per-orientation chain is batched along a leading axis:
+the **rotation** (one :func:`stopgap_py.geom.rotate.rotate_stack` gather for the whole
+chunk — the M7a lever that made this a real win, cf. P-3/P-6/P-8), the filter+pad+mask
+normalisation, the FLCF FFTs, and the voxel argmax over orientations. See
+``STOPGAP/PERFORMANCE.md`` (P-3 → P-9).
 
-Equivalence: the running ``crop_map > s_map`` max keeps the *first* orientation to reach a
+Equivalence: the running ``crop_best > s_map`` max keeps the *first* orientation to reach a
 value; ``argmax`` over the stacked scores returns the first occurrence, so the orientation
-map is identical to the serial path (ties resolve the same way).
+map matches the serial path (ties resolve the same way). The batched masked normalisation
+(:func:`normalize_under_mask_stack`) reorders the fp32 masked reductions, so ``s_map`` is
+equal within fp32 round-off (not bit-exact); ``o_map`` is identical except at genuine
+fp-ties (0 mismatches on planted-template data).
 """
 from __future__ import annotations
 
@@ -17,9 +22,8 @@ import numpy as np
 
 from .. import backend
 from ..constants import EXP_MINUS_2
-from ..geom.rotate import rotate_vol
-from ..score.flcf import normalize_under_mask
-from .matcher import pad_volume
+from ..geom.rotate import rotate_stack
+from ..score.flcf import normalize_under_mask_stack
 
 
 def calculate_flcf_batched(mref, mask, conj_target, conj_target2):
@@ -49,12 +53,25 @@ def calculate_flcf_batched(mref, mask, conj_target, conj_target2):
     return cc.astype(backend.FLOAT)
 
 
+def _pad_stack(vols, tilesize):
+    """Centre-pad a stack ``(M, *box)`` into ``(M, *tilesize)`` — batched :func:`pad_volume`."""
+    xp = backend.xp
+    m = vols.shape[0]
+    vs = vols.shape[1:]
+    out = xp.zeros((m,) + tuple(int(s) for s in tilesize), dtype=backend.FLOAT)
+    s = [int(np.ceil((tilesize[i] - vs[i]) / 2)) for i in range(3)]
+    out[:, s[0]:s[0] + vs[0], s[1]:s[1] + vs[1], s[2]:s[2] + vs[2]] = vols
+    return out
+
+
 def match_tile_batched(conj_tile, conj_tile2, template, mask, tmpl_filt, angles,
                        tilesize, crop, batch=32):
     """GPU-batched equivalent of :func:`stopgap_py.tm.matcher.match_tile`.
 
-    Orientations are processed in chunks of ``batch`` (bounds memory). Returns the same
-    ``(s_map, o_map)`` as the serial path.
+    Orientations are processed in chunks of ``batch`` (bounds memory); within a chunk the
+    rotation, filter, pad, mask-normalisation and FLCF are all batched over the leading
+    orientation axis. Returns the same ``(s_map, o_map)`` as the serial path (``s_map``
+    within fp32; ``o_map`` first-occurrence-identical).
     """
     xp = backend.xp
     template = xp.asarray(template, dtype=backend.FLOAT)
@@ -73,20 +90,15 @@ def match_tile_batched(conj_tile, conj_tile2, template, mask, tmpl_filt, angles,
 
     for b0 in range(0, len(angles), batch):
         chunk = angles[b0:b0 + batch]
-        rts, rms = [], []
-        for euler in chunk:
-            rt = rotate_vol(template, euler)
-            rm = rotate_vol(mask, euler)
-            rm = xp.where(rm < EXP_MINUS_2, xp.asarray(0, dtype=backend.FLOAT), rm)
-            rt = xp.real(xp.fft.ifftn(xp.fft.fftn(rt) * tmpl_filt))
-            r_t = pad_volume(rt, tilesize)
-            r_m = pad_volume(rm, tilesize)
-            r_t, _ = normalize_under_mask(r_t, r_m)
-            rts.append(r_t); rms.append(r_m)
-        mref = xp.stack(rts, axis=0)
-        mmask = xp.stack(rms, axis=0)
-        cc = calculate_flcf_batched(mref, mmask, conj_tile, conj_tile2)
-        cm = cc[:, cs[0]:ce[0], cs[1]:ce[1], cs[2]:ce[2]]          # (M, crop)
+        rt = rotate_stack(template, chunk)                    # (M, *tmpl_box)
+        rm = rotate_stack(mask, chunk)
+        rm = xp.where(rm < EXP_MINUS_2, xp.asarray(0, dtype=backend.FLOAT), rm)
+        rt = xp.real(xp.fft.ifftn(xp.fft.fftn(rt, axes=(1, 2, 3)) * tmpl_filt, axes=(1, 2, 3)))
+        rt = _pad_stack(rt, tilesize)                          # (M, *tilesize)
+        rm = _pad_stack(rm, tilesize)
+        rt = normalize_under_mask_stack(rt, rm)
+        cc = calculate_flcf_batched(rt, rm, conj_tile, conj_tile2)
+        cm = cc[:, cs[0]:ce[0], cs[1]:ce[1], cs[2]:ce[2]]      # (M, crop)
         # best over this chunk, then merge with running maps (first-occurrence argmax)
         chunk_best_idx = xp.argmax(cm, axis=0)
         chunk_best = xp.take_along_axis(cm, chunk_best_idx[None], axis=0)[0]
