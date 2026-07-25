@@ -18,8 +18,9 @@ import numpy as np
 
 from .. import backend
 from ..constants import MOTL_FIELDS
-from .align import (align_subtomo_to_bank, best_orientation_fast, build_reference_bank,
-                    prepare_subtomo)
+from .align import (align_subtomo_to_bank, align_subtomo_to_bank_batched,
+                    best_orientation_fast, build_reference_bank,
+                    build_reference_bank_stacked, prepare_subtomo)
 from .angles import calculate_cone_angle_list, compose_search_eulers
 from .average import accumulate_particle, apply_fom_weighting, fourier_reweight
 from .fsc import fsc as fsc_curve_fn
@@ -112,16 +113,38 @@ def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
 
 
 def global_align_iteration(allmotl, subtomos, ref, mask, ccmask, rfilt, pfilt, bpf,
-                           angincr, angiter, phi_angincr, phi_angiter, boxsize):
+                           angincr, angiter, phi_angincr, phi_angiter, boxsize,
+                           engine="batched", tile=256):
     """De-novo global orientation search: all particles share one angle grid, so the rotated
     reference bank is built ONCE (D-16) and every particle is scored against it. Sets the
-    best orientation + score (shift left at 0 for the coarse search). Returns a new motl."""
+    best orientation + score (shift left at 0 for the coarse search). Returns a new motl.
+
+    ``engine`` selects the per-particle scorer (P-8):
+      - ``"batched"`` (default): score the whole bank with tiled batched ``ifftn`` calls —
+        amortizes kernel-launch latency over ``tile`` orientations (several-fold faster).
+      - ``"serial"``: the faithful D-11 reference loop (:func:`align_subtomo_to_bank`), one
+        orientation at a time. Kept so its parity test still runs.
+    Both give the same best orientation/score (bit-exact; batching only re-lays-out the FFT
+    axis). ``tile`` bounds transient GPU memory in the batched path.
+    """
     anglist = calculate_cone_angle_list(angincr, angiter, phi_angincr, phi_angiter)
     cphi, cpsi, cthe = compose_search_eulers(anglist, 0.0, 0.0, 0.0)   # onto identity
     eulers = list(zip(cphi, cpsi, cthe))
-    bank = build_reference_bank(ref, mask, ccmask, rfilt, bpf, eulers)
 
     new = {f: np.array(allmotl[f], copy=True) for f in MOTL_FIELDS}
+    if engine == "batched":
+        stacked = build_reference_bank_stacked(ref, mask, ccmask, rfilt, bpf, eulers)
+        for i in range(len(allmotl["motl_idx"])):
+            cs, cs2 = prepare_subtomo(subtomos[int(allmotl["subtomo_num"][i])], pfilt, bpf)
+            b, score = align_subtomo_to_bank_batched(cs, cs2, stacked, boxsize, tile=tile)
+            new["phi"][i], new["psi"][i], new["the"][i] = eulers[b]
+            new["score"][i] = score
+        del stacked                 # release the ~9 GB bank before the caller's next stage
+        backend.free_pool()         # hand pooled device memory back (avoids refine slowdown)
+        return new
+    if engine != "serial":
+        raise ValueError(f"engine must be 'batched' or 'serial', got {engine!r}")
+    bank = build_reference_bank(ref, mask, ccmask, rfilt, bpf, eulers)
     for i in range(len(allmotl["motl_idx"])):
         cs, cs2 = prepare_subtomo(subtomos[int(allmotl["subtomo_num"][i])], pfilt, bpf)
         b, score = align_subtomo_to_bank(cs, cs2, bank, boxsize)

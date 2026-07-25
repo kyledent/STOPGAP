@@ -91,6 +91,22 @@ def asarray(a, dtype=FLOAT):
     return xp.asarray(a, dtype=dtype)
 
 
+def free_pool() -> None:
+    """Release cupy's cached memory pool blocks back to the driver (no-op on numpy).
+
+    cupy retains freed device memory in a pool for reuse, so a large transient (e.g. the
+    global-align reference bank, ~9 GB at N=4700) keeps its footprint reserved after it goes
+    out of scope. Calling this at a stage boundary hands that memory back before the next
+    stage allocates, avoiding the fragmentation that otherwise slows the first post-bank
+    iteration (P-8: it recovered the ~340 s first-refine outlier). Safe to call anytime.
+    """
+    if is_gpu:
+        import cupy as _cp
+
+        _cp.get_default_memory_pool().free_all_blocks()
+        _cp.get_default_pinned_memory_pool().free_all_blocks()
+
+
 def info() -> str:
     """One-line human-readable backend description (for logs / --version)."""
     detail = ""

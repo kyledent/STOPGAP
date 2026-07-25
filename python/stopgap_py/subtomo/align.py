@@ -122,6 +122,70 @@ def align_subtomo_to_bank(conj_sub, conj_sub2, bank, boxsize):
     return int(backend.to_numpy(xp.argmax(scores))), float(backend.to_numpy(scores.max()))
 
 
+def stack_reference_bank(bank):
+    """Stack a list-of-tuples reference bank into leading-axis arrays for batched scoring.
+
+    ``bank`` is the output of :func:`build_reference_bank` — a list of
+    ``(FT_mref, FT_mask, n_pix, rccmask_bool)``. Returns ``(FTR, FTM, NPIX, RCC)`` where the
+    leading axis is the orientation. Same data, re-laid-out so a batched ifftn can score the
+    whole (or a tile of the) bank in one cuFFT call (P-8). The per-orientation numerics are
+    untouched — this is a pure memory reshape.
+    """
+    xp = backend.xp
+    FTR = xp.stack([b[0] for b in bank]).astype(backend.COMPLEX)
+    FTM = xp.stack([b[1] for b in bank]).astype(backend.COMPLEX)
+    NPIX = xp.asarray([float(b[2]) for b in bank], dtype=backend.FLOAT)
+    RCC = xp.stack([xp.asarray(b[3]) for b in bank])
+    return FTR, FTM, NPIX, RCC
+
+
+def build_reference_bank_stacked(ref, mask, ccmask, rfilt, bpf, eulers):
+    """Build the reference bank directly as stacked leading-axis arrays (P-8).
+
+    Convenience wrapper: :func:`build_reference_bank` then :func:`stack_reference_bank`.
+    The bank-build loop itself is one-time per global search (amortized over all particles),
+    so it is left serial; only the per-particle *scoring* is batched.
+    """
+    return stack_reference_bank(
+        build_reference_bank(ref, mask, ccmask, rfilt, bpf, eulers))
+
+
+def align_subtomo_to_bank_batched(conj_sub, conj_sub2, stacked_bank, boxsize, tile=256):
+    """Batched equivalent of :func:`align_subtomo_to_bank` (P-8, D-16 free win).
+
+    Scores one subtomo against a stacked reference bank ``(FTR, FTM, NPIX, RCC)`` using a
+    single batched ``ifftn`` over the orientation axis per tile, instead of the serial
+    loop's three tiny ``ifftn`` calls *per orientation*. cuFFT batches the leading axis
+    natively, amortizing kernel-launch latency over ``tile`` orientations at once.
+
+    ``tile`` bounds the transient memory: only ``tile`` orientations' intermediates are
+    live at a time (set from GPU-mem headroom by the caller). The per-orientation math is
+    identical to the serial path — asserted equivalent within fp32 round-off, not
+    bit-exact (:mod:`PERFORMANCE.md` P-8). Returns ``(best_idx, score)``.
+    """
+    xp = backend.xp
+    FTR, FTM, NPIX, RCC = stacked_bank
+    n = FTR.shape[0]
+    box = (int(boxsize),) * 3 if np.isscalar(boxsize) else tuple(int(b) for b in boxsize)
+    cen = tuple(b // 2 + 1 for b in box)
+    scores = xp.empty(n, dtype=backend.FLOAT)
+    cs = conj_sub[None]
+    cs2 = conj_sub2[None]
+    for s in range(0, n, tile):
+        e = min(s + tile, n)
+        ftr = FTR[s:e]; ftm = FTM[s:e]
+        npix = NPIX[s:e][:, None, None, None]
+        rcc = RCC[s:e]
+        num = xp.real(xp.fft.ifftn(ftr * cs, axes=(1, 2, 3)))
+        sa = xp.real(xp.fft.ifftn(ftm * cs2, axes=(1, 2, 3))) / npix
+        sb = (xp.real(xp.fft.ifftn(ftm * cs, axes=(1, 2, 3))) / npix) ** 2
+        cc = xp.real(num / (npix * xp.sqrt((sa - sb).astype(backend.COMPLEX))))
+        cc = cc[:, ::-1, ::-1, ::-1]
+        cc = xp.roll(cc, cen, axis=(1, 2, 3))
+        scores[s:e] = (cc * rcc).reshape(e - s, -1).max(axis=1)
+    return int(backend.to_numpy(xp.argmax(scores))), float(backend.to_numpy(scores.max()))
+
+
 def best_orientation_fast(conj_sub, conj_sub2, ref, mask, ccmask, rfilt, bpf, eulers, boxsize):
     """Rank ``eulers`` by GPU max-score, then subpixel-refine the winner → (euler, score, shift).
 
