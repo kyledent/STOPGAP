@@ -15,8 +15,8 @@ from __future__ import annotations
 import numpy as np
 
 from .. import backend
-from ..geom.rotate import rotate_many
-from ..score.flcf import calculate_flcf, normalize_under_mask
+from ..geom.rotate import rotate_many, rotate_stack
+from ..score.flcf import calculate_flcf, normalize_under_mask, normalize_under_mask_stack
 from ..score.peak import find_subpixel_peak
 
 
@@ -199,4 +199,60 @@ def best_orientation_fast(conj_sub, conj_sub2, ref, mask, ccmask, rfilt, bpf, eu
     score_b, shift_b = score_orientation(conj_sub, conj_sub2, ref, mask, ccmask, rfilt, bpf,
                                          eulers[b], np.array([int(s) // 2 for s in
                                          ([boxsize] * 3 if np.isscalar(boxsize) else boxsize)]))
+    return eulers[b], score_b, shift_b
+
+
+def _score_orientations_max_stack(conj_sub, conj_sub2, ref, mask, ccmask, rfilt, bpf, eulers):
+    """Batched :func:`score_orientation_max` over a per-particle orientation grid (M7a).
+
+    Rotates ref/mask/ccmask by all ``eulers`` in one gather each (:func:`rotate_stack`), then
+    filters, mask-normalizes, and FLCF-scores the whole stack with batched FFTs — the same
+    lever as P-8 but here it also builds the (unshared) per-particle bank on the fly, since
+    the refine grid differs per particle. Returns the device vector of per-orientation
+    max-scores (the ranking metric). Equivalent to looping ``score_orientation_max`` to fp32
+    round-off (the masked normalize reductions reorder the sums; not bit-exact)."""
+    xp = backend.xp
+    R = rotate_stack(ref, eulers)
+    M = rotate_stack(mask, eulers)
+    RCC = rotate_stack(ccmask, eulers)
+    R = xp.real(xp.fft.ifftn(xp.fft.fftn(R, axes=(1, 2, 3)) * rfilt * bpf, axes=(1, 2, 3)))
+    R = normalize_under_mask_stack(R, M)
+    npix = M.reshape(M.shape[0], -1).sum(axis=1)[:, None, None, None]
+    ftref = xp.fft.fftn(R, axes=(1, 2, 3))
+    ftmask = xp.fft.fftn(M, axes=(1, 2, 3))
+    cs = conj_sub[None]; cs2 = conj_sub2[None]
+    num = xp.real(xp.fft.ifftn(ftref * cs, axes=(1, 2, 3)))
+    sa = xp.real(xp.fft.ifftn(ftmask * cs2, axes=(1, 2, 3))) / npix
+    sb = (xp.real(xp.fft.ifftn(ftmask * cs, axes=(1, 2, 3))) / npix) ** 2
+    cc = xp.real(num / (npix * xp.sqrt((sa - sb).astype(backend.COMPLEX))))
+    cc = cc[:, ::-1, ::-1, ::-1]
+    cen = tuple(b // 2 + 1 for b in R.shape[1:])
+    cc = xp.roll(cc, cen, axis=(1, 2, 3))
+    return (cc * (RCC > 0)).reshape(cc.shape[0], -1).max(axis=1)
+
+
+def best_orientation_fast_batched(conj_sub, conj_sub2, ref, mask, ccmask, rfilt, bpf, eulers,
+                                  boxsize, tile=128):
+    """Batched equivalent of :func:`best_orientation_fast` (M7a, D-16).
+
+    Ranks ``eulers`` with tiled batched scoring (:func:`_score_orientations_max_stack`) instead
+    of a Python loop of singletons, then subpixel-refines the winner through the unchanged
+    :func:`score_orientation` — so the returned ``(euler, score, shift)`` is identical to the
+    serial path whenever the ranking picks the same winner (it does to fp32; the winner's score
+    /shift then come from the faithful serial refine, not the batched ranking). ``tile`` bounds
+    transient memory over the orientation axis."""
+    xp = backend.xp
+    rfilt = xp.asarray(rfilt, dtype=backend.FLOAT)
+    bpf = xp.asarray(bpf, dtype=backend.FLOAT)
+    n = len(eulers)
+    scores = xp.empty(n, dtype=backend.FLOAT)
+    for s in range(0, n, tile):
+        e = eulers[s:s + tile]
+        scores[s:s + len(e)] = _score_orientations_max_stack(
+            conj_sub, conj_sub2, ref, mask, ccmask, rfilt, bpf, e)
+    b = int(backend.to_numpy(xp.argmax(scores)))
+    cen = np.array([int(s) // 2 for s in
+                    ([boxsize] * 3 if np.isscalar(boxsize) else boxsize)])
+    score_b, shift_b = score_orientation(conj_sub, conj_sub2, ref, mask, ccmask, rfilt, bpf,
+                                         eulers[b], cen)
     return eulers[b], score_b, shift_b

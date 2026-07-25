@@ -19,8 +19,8 @@ import numpy as np
 from .. import backend
 from ..constants import MOTL_FIELDS
 from .align import (align_subtomo_to_bank, align_subtomo_to_bank_batched,
-                    best_orientation_fast, build_reference_bank,
-                    build_reference_bank_stacked, prepare_subtomo)
+                    best_orientation_fast, best_orientation_fast_batched,
+                    build_reference_bank, build_reference_bank_stacked, prepare_subtomo)
 from .angles import calculate_cone_angle_list, compose_search_eulers
 from .average import accumulate_particle, apply_fom_weighting, fourier_reweight
 from .fsc import fsc as fsc_curve_fn
@@ -28,18 +28,29 @@ from .fsc import fsc as fsc_curve_fn
 
 def align_iteration(allmotl, subtomos, refs, mask, ccmask, rfilt, pfilt, bpf,
                     angincr, angiter, phi_angincr, phi_angiter, boxsize,
-                    cone_search_type="complete"):
+                    cone_search_type="complete", engine="batched", tile=128):
     """Run one alignment iteration → a new motl dict (struct-of-arrays).
 
     ``allmotl``  : motl dict (per-particle rows, one entry each).
     ``subtomos`` : ``{subtomo_num: volume}``.
     ``refs``     : ``{'A': volA, 'B': volB}`` (or ``{'A': vol}`` used for both).
     ``mask``/``ccmask``/``rfilt``/``pfilt``/``bpf`` : shared filters/masks (centred layout).
+
+    ``engine`` selects the per-particle orientation scorer (M7a):
+      - ``"batched"`` (default): rank the particle's grid with tiled batched rotate+filter+
+        FLCF (:func:`best_orientation_fast_batched`) — ~3x faster; the winner is then
+        subpixel-refined through the faithful serial path, so the result equals ``"serial"``
+        to fp32 whenever the ranking picks the same winner.
+      - ``"serial"``: the faithful D-11 loop (:func:`best_orientation_fast`).
+    ``tile`` bounds transient GPU memory in the batched path.
     """
     n = len(allmotl["motl_idx"])
     anglist = calculate_cone_angle_list(angincr, angiter, phi_angincr, phi_angiter,
                                         cone_search_type)
     new = {f: np.array(allmotl[f], copy=True) for f in MOTL_FIELDS}
+    scorer = best_orientation_fast_batched if engine == "batched" else best_orientation_fast
+    if engine not in ("batched", "serial"):
+        raise ValueError(f"engine must be 'batched' or 'serial', got {engine!r}")
 
     for i in range(n):
         phi0 = float(allmotl["phi"][i])
@@ -53,8 +64,9 @@ def align_iteration(allmotl, subtomos, refs, mask, ccmask, rfilt, pfilt, bpf,
         sub = subtomos[int(allmotl["subtomo_num"][i])]
 
         cs, cs2 = prepare_subtomo(sub, pfilt, bpf)
-        euler_b, score_b, shift_b = best_orientation_fast(
-            cs, cs2, ref, mask, ccmask, rfilt, bpf, eulers, boxsize)
+        kw = {"tile": tile} if engine == "batched" else {}
+        euler_b, score_b, shift_b = scorer(
+            cs, cs2, ref, mask, ccmask, rfilt, bpf, eulers, boxsize, **kw)
 
         new["phi"][i], new["psi"][i], new["the"][i] = euler_b
         new["x_shift"][i] = shift_b[0]
@@ -62,6 +74,7 @@ def align_iteration(allmotl, subtomos, refs, mask, ccmask, rfilt, pfilt, bpf,
         new["z_shift"][i] = shift_b[2]
         new["score"][i] = score_b
 
+    backend.free_pool()          # release per-particle rotation stacks between iterations
     return new
 
 
