@@ -85,6 +85,33 @@ def rotate_many(vols, eulers, center=None):
             for v in vols]
 
 
+def rotate_stack(vol, eulers, center=None):
+    """Rotate ONE volume by many eulers → ``(N, *shape)`` in a single gather (P-8/M7a).
+
+    The linear pull-map samples ``vol`` at pointwise-independent coordinates, so the sample
+    coords for all ``N`` orientations can be concatenated and drawn with **one**
+    ``map_coordinates`` call instead of ``N`` — batching the rotation for a per-particle
+    orientation search (the local-refine loop, where each particle has its own grid and no
+    shared bank). Round-off-identical to ``N`` separate :func:`rotate_vol` (``method='fast'``)
+    calls, since map_coordinates is independent per point. ``eulers`` is a sequence of
+    ``(phi, psi, the)``. Returns an fp32 array on the active backend.
+    """
+    xp = backend.xp
+    vol = xp.asarray(vol, dtype=backend.FLOAT)
+    shape = vol.shape
+    pi, pj, pk, cx, cy, cz = _base_grid(shape, center, xp)
+    pil, pjl, pkl = pi.ravel(), pj.ravel(), pk.ravel()
+    mats = np.stack([euler2matrix_tom(float(p), float(s), float(t)).astype(np.float32)
+                     for (p, s, t) in eulers])          # (N,3,3) cardinal-exact ZXZ
+    m = xp.asarray(mats)
+    rx = cx + m[:, 0, 0][:, None] * pil + m[:, 1, 0][:, None] * pjl + m[:, 2, 0][:, None] * pkl
+    ry = cy + m[:, 0, 1][:, None] * pil + m[:, 1, 1][:, None] * pjl + m[:, 2, 1][:, None] * pkl
+    rz = cz + m[:, 0, 2][:, None] * pil + m[:, 1, 2][:, None] * pjl + m[:, 2, 2][:, None] * pkl
+    coords = xp.stack([rx.ravel(), ry.ravel(), rz.ravel()])
+    out = _map_coordinates(xp)(vol, coords, order=1, mode="constant", cval=0.0)
+    return out.reshape((len(eulers),) + shape).astype(backend.FLOAT)
+
+
 def rotate_vol(vol, eulers, center=None, mode: str = "linear", method: str = "fast"):
     """Rotate ``vol`` by ZXZ Euler angles ``eulers = (phi, psi, the)`` in degrees.
 

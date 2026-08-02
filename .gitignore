@@ -22,3 +22,6 @@ parity/dumps/
 .idea/
 *.swp
 .DS_Store
+
+# Local benchmarking scratch (env/hardware-specific; not for the public repo)
+bench/

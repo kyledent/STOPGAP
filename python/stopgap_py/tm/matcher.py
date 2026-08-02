@@ -104,19 +104,26 @@ def extract_tile(tomogram, es, ee, ts, te, tilesize, fill):
 
 
 def match_tomogram(tomogram, template, mask, tmpl_filt, tile_filt, angles,
-                   tmpl_size, tilesize_param, tomo_mean=None):
+                   tmpl_size, tilesize_param, tomo_mean=None, engine="batched", batch=32):
     """Whole-tomogram template matching → (s_map, o_map) at tomogram size.
 
     Drives the validated tiling geometry + single-tile matcher: for each tile, extract the
     padded sub-volume (apron = ``tomo_mean``, default the array mean, as ``read_tm_tiles``
     uses the MRC header mean), match over ``angles``, and splice the interior crop into the
     full maps at ``[bs:be]``. Single-process, no Fourier crop, no noise correction.
+
+    ``engine`` selects the per-tile matcher (M7a): ``"batched"`` (default) uses
+    :func:`stopgap_py.tm.matcher_batched.match_tile_batched` (batched rotate+filter+FLCF over
+    ``batch`` orientations); ``"serial"`` uses the faithful :func:`match_tile`. Equivalent
+    within fp32 (``o_map`` first-occurrence-identical); ``batch`` bounds transient memory.
     """
     xp = backend.xp
     tomogram = xp.asarray(tomogram, dtype=backend.FLOAT)
     tomo_size = tuple(int(s) for s in tomogram.shape)
     if tomo_mean is None:
         tomo_mean = float(tomogram.mean())
+    if engine not in ("batched", "serial"):
+        raise ValueError(f"engine must be 'batched' or 'serial', got {engine!r}")
 
     grid, _patch, tilesize, _pad = determine_tile_size(tomo_size, tmpl_size, tilesize_param)
     c, n_tiles = get_tm_coords(tomo_size, grid, tilesize)
@@ -131,10 +138,16 @@ def match_tomogram(tomogram, template, mask, tmpl_filt, tile_filt, angles,
         cs, ce = c["cs"][t], c["ce"][t]
         tile = extract_tile(tomogram, es, ee, ts, te, tilesize, tomo_mean)
         conj_t, conj_t2 = prepare_tile(tile, tile_filt)
-        s_tile, o_tile = match_tile(conj_t, conj_t2, template, mask, tmpl_filt,
-                                    angles, tilesize, (cs, ce))
+        if engine == "batched":
+            from .matcher_batched import match_tile_batched
+            s_tile, o_tile = match_tile_batched(conj_t, conj_t2, template, mask, tmpl_filt,
+                                                angles, tilesize, (cs, ce), batch=batch)
+        else:
+            s_tile, o_tile = match_tile(conj_t, conj_t2, template, mask, tmpl_filt,
+                                        angles, tilesize, (cs, ce))
         s_full[bs[0] - 1:be[0], bs[1] - 1:be[1], bs[2] - 1:be[2]] = s_tile
         o_full[bs[0] - 1:be[0], bs[1] - 1:be[1], bs[2] - 1:be[2]] = o_tile
 
+    backend.free_pool()
     return s_full, o_full
 

@@ -26,6 +26,30 @@ def normalize_under_mask(ref, mask):
     return out.astype(backend.FLOAT), n_pix
 
 
+def normalize_under_mask_stack(refs, masks):
+    """Batched :func:`normalize_under_mask` over a leading orientation axis (M7a).
+
+    ``refs``/``masks`` are ``(N, *box)``; each slice is mask-normalised independently (its
+    own ``n_pix``, mask-weighted mean, N-1 std). Equivalent to looping
+    :func:`normalize_under_mask` per slice, to fp32 round-off — the per-orientation masked
+    reductions run over the whole box (masked-out voxels contribute 0), which reorders the
+    fp32 sums vs the serial ``vals[mask>0]`` gather, hence within-fp32, not bit-exact.
+    Returns the normalised stack (masked); ``n_pix`` is recomputable as ``masks.sum(axis)``.
+    """
+    xp = backend.xp
+    refs = xp.asarray(refs, dtype=backend.FLOAT)
+    masks = xp.asarray(masks, dtype=backend.FLOAT)
+    n = refs.shape[0]
+    mpos = masks > 0
+    vals = refs * masks
+    cnt = mpos.reshape(n, -1).sum(axis=1)
+    mean = xp.where(mpos, vals, 0).reshape(n, -1).sum(axis=1) / cnt
+    dev = xp.where(mpos, vals - mean[:, None, None, None], 0)
+    std = xp.sqrt((dev ** 2).reshape(n, -1).sum(axis=1) / (cnt - 1))
+    out = ((refs - mean[:, None, None, None]) / std[:, None, None, None]) * masks
+    return out.astype(backend.FLOAT)
+
+
 def sg_normalize_under_mask(ref, mask):
     """Alternative normalisation (population std / N). ``sg_normalize_under_mask.m``."""
     xp = backend.xp
