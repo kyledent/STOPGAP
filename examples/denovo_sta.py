@@ -36,6 +36,9 @@ def main():
     ap.add_argument("--mask-sigma", type=float, default=11.0)
     ap.add_argument("--cc-radius", type=float, default=9.0)
     ap.add_argument("--exclude-percentile", type=float, default=25.0, help="drop this %% lowest-score")
+    ap.add_argument("--seed", default=None, help="MRC to use as the initial reference instead of the "
+                    "global average (e.g. select_seed.py's seed.mrc) — the bootstrap start that gives "
+                    "the alignment real structure to lock onto")
     ap.add_argument("--out", required=True)
     ap.add_argument("--ref-check", default=None, help="optional reference map to report CC against")
     args = ap.parse_args()
@@ -78,11 +81,18 @@ def main():
     bpf = bandpass_3d(box, args.lp_rad, 3, 1, 2)
     ones = xp.ones((box,) * 3, dtype=backend.FLOAT)
 
-    # alignment-free reference
-    ref0 = sum(subs.values()) / len(subs)
-    write_mrc(os.path.join(args.out, "ref_alignfree.mrc"), ref0)
-    print(f"[align-free] std={float(tn(ref0).std()):.4f} central={central(ref0):.3f}"
-          + (f" CCref={cc(ref0, ref_chk):+.3f}" if ref_chk is not None else ""))
+    # initial reference: a supplied seed (bootstrap) or the alignment-free global average
+    if args.seed:
+        ref0 = xp.asarray(read_mrc(args.seed), dtype=backend.FLOAT)
+        write_mrc(os.path.join(args.out, "ref_seed.mrc"), ref0)
+        print(f"[seed] {os.path.basename(args.seed)} std={float(tn(ref0).std()):.4f} "
+              f"central={central(ref0):.3f}"
+              + (f" CCref={cc(ref0, ref_chk):+.3f}" if ref_chk is not None else ""))
+    else:
+        ref0 = sum(subs.values()) / len(subs)
+        write_mrc(os.path.join(args.out, "ref_alignfree.mrc"), ref0)
+        print(f"[align-free] std={float(tn(ref0).std()):.4f} central={central(ref0):.3f}"
+              + (f" CCref={cc(ref0, ref_chk):+.3f}" if ref_chk is not None else ""))
 
     motl = empty_motl(len(subs))
     for i in range(len(subs)):
