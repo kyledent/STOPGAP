@@ -234,6 +234,33 @@ def cmd_wedgelist_info(args):
     return 0
 
 
+def cmd_wedgelist_build(args):
+    import numpy as np
+    from .io.wedgelist import write_wedgelist
+    if args.tilts:
+        tilts = np.loadtxt(args.tilts).ravel()
+    elif args.tilt_start is not None and args.tilt_end is not None:
+        tilts = np.arange(args.tilt_start, args.tilt_end + args.tilt_step / 2.0, args.tilt_step)
+    else:
+        raise SystemExit("provide --tilts FILE or --tilt-start/--tilt-end (+ --tilt-step)")
+    entry = {"tomo_num": args.tomo_num, "pixelsize": args.pixelsize,
+             "tomo_x": args.tomo_x, "tomo_y": args.tomo_y, "tomo_z": args.tomo_z,
+             "tilt_angle": tilts}
+    extra = []
+    if args.exposure:
+        exp = np.loadtxt(args.exposure).ravel()
+        if len(exp) != len(tilts):
+            raise SystemExit(f"exposure has {len(exp)} values but there are {len(tilts)} tilts")
+        entry["exposure"] = exp; extra.append("exposure")
+    for f, val in (("voltage", args.voltage), ("cs", args.cs), ("amp_contrast", args.amp_contrast)):
+        if val is not None:
+            entry[f] = val; extra.append(f)
+    write_wedgelist(args.output, [entry], extra_fields=extra)
+    print(f"stopgap wedgelist build: tomo {args.tomo_num}, {len(tilts)} tilts "
+          f"[{tilts.min():.0f}, {tilts.max():.0f}]° → {args.output}")
+    return 0
+
+
 # ── parser tree ───────────────────────────────────────────────────────────────────────────────
 def build_parser():
     p = argparse.ArgumentParser(prog="stopgap", description="STOPGAP-python: subtomogram averaging.")
@@ -304,6 +331,17 @@ def build_parser():
     ww = w.add_subparsers(dest="op", required=True)
     wi = ww.add_parser("info", help="summarise a wedgelist"); wi.add_argument("wedgelist")
     wi.set_defaults(func=cmd_wedgelist_info)
+    wb = ww.add_parser("build", help="build a wedgelist from tilt geometry (sg_wedgelist_add_entry)")
+    wb.add_argument("--tomo-num", type=int, default=1); wb.add_argument("--pixelsize", type=float, required=True)
+    wb.add_argument("--tomo-x", type=int, required=True); wb.add_argument("--tomo-y", type=int, required=True)
+    wb.add_argument("--tomo-z", type=int, required=True)
+    wb.add_argument("--tilts", default=None, help="file of tilt angles (one per line)")
+    wb.add_argument("--tilt-start", type=float, default=None); wb.add_argument("--tilt-end", type=float, default=None)
+    wb.add_argument("--tilt-step", type=float, default=3.0)
+    wb.add_argument("--exposure", default=None, help="file of per-tilt cumulative dose (e/Å²)")
+    wb.add_argument("--voltage", type=float, default=None); wb.add_argument("--cs", type=float, default=None)
+    wb.add_argument("--amp-contrast", type=float, default=None); wb.add_argument("-o", "--output", required=True)
+    wb.set_defaults(func=cmd_wedgelist_build)
 
     return p
 

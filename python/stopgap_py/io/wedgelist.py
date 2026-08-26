@@ -31,6 +31,35 @@ WEDGE_FIELD_KIND = {
 }
 
 
+WEDGE_REQUIRED = ["tomo_num", "pixelsize", "tomo_x", "tomo_y", "tomo_z", "tilt_angle"]
+
+
+def write_wedgelist(path, entries, extra_fields=()):
+    """Write per-tomogram entries to a wedgelist STAR (one row per tomo × tilt).
+
+    Each entry is a dict with the per-tomo scalars (``tomo_num``, ``pixelsize``, ``tomo_x/y/z``,
+    and any of ``voltage``/``cs``/``amp_contrast``) plus a per-tilt ``tilt_angle`` array (and any
+    per-tilt array in ``extra_fields``, e.g. ``exposure``). Round-trips through
+    :func:`read_wedgelist`.
+    """
+    fields = list(WEDGE_REQUIRED) + [f for f in extra_fields if f not in WEDGE_REQUIRED]
+    with open(path, "w") as fh:
+        fh.write(f"\ndata_{WEDGE_BLOCK}\n\n loop_\n")
+        for f in fields:
+            fh.write(f"_{f}\n")
+        for e in entries:
+            tilts = np.asarray(e["tilt_angle"], dtype=float)
+            for k in range(len(tilts)):
+                vals = []
+                for f in fields:
+                    v = e[f]
+                    if np.ndim(v) > 0:                 # per-tilt array (tilt_angle, exposure, …)
+                        vals.append(f"{float(np.asarray(v)[k]):.6g}")
+                    else:
+                        vals.append(f"{float(v):.6g}")
+                fh.write(" " + "  ".join(vals) + "\n")
+
+
 def read_wedgelist(path, mode="compact"):
     """Read a wedgelist STAR → list of per-tomogram dicts (compact) or per-row (full)."""
     fields, cols = columns(path, WEDGE_BLOCK)

@@ -141,3 +141,18 @@ def test_extract_parse_then_run(tmp_path):
     subs = sorted((tmp_path / "subtomograms").glob("*.mrc"))
     assert [p.name for p in subs] == ["subtomo_1.mrc", "subtomo_2.mrc"]
     assert np.asarray(read_mrc(str(subs[0]))).shape == (16, 16, 16)
+
+
+def test_wedgelist_build_roundtrip(tmp_path):
+    from stopgap_py.io.wedgelist import read_wedgelist
+    out = str(tmp_path / "wedge.star")
+    assert main(["wedgelist", "build", "--tomo-num", "2", "--pixelsize", "4.716",
+                 "--tomo-x", "1024", "--tomo-y", "1024", "--tomo-z", "400",
+                 "--tilt-start", "-60", "--tilt-end", "60", "--tilt-step", "3",
+                 "--voltage", "300", "--cs", "2.7", "--amp-contrast", "0.07", "-o", out]) == 0
+    wl = read_wedgelist(out)
+    assert len(wl) == 1
+    e = wl[0]
+    assert int(e["tomo_num"]) == 2 and len(e["tilt_angle"]) == 41
+    assert e["tilt_angle"].min() == -60 and e["tilt_angle"].max() == 60
+    assert e["voltage"] == pytest.approx(300) and e["cs"] == pytest.approx(2.7)
