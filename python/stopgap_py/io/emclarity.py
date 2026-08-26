@@ -91,6 +91,23 @@ def read_subtomometa(path, cycle="cycle001", geometry="Avg_geometry"):
     return out
 
 
+def read_tilt_angles(path, tilt_col=3):
+    """Per-tomogram tilt angles (deg) from ``subTomoMeta.tiltGeometry`` (column ``tilt_col``).
+
+    emClarity stores a per-series TLT geometry array (n_tilts × 23); column 3 (0-based) is the
+    tilt angle. Returns ``{tomogram: 1-D angles}`` — used to build the missing-wedge filter.
+    """
+    import scipy.io as sio
+    mat = sio.loadmat(path, struct_as_record=False, squeeze_me=True)
+    tg = _field(mat["subTomoMeta"], "tiltGeometry")
+    out = {}
+    for t in _fieldnames(tg):
+        a = np.asarray(_field(tg, t), dtype=np.float64)
+        if a.ndim == 2 and a.shape[1] > tilt_col:
+            out[str(t)] = a[:, tilt_col]
+    return out
+
+
 def rotation_matrix(row):
     """The 3x3 rotation for one 26-col row, from columns 17:25 read COLUMN-MAJOR (Fortran order)."""
     return np.asarray(row[ROTATION], dtype=np.float64).reshape(3, 3, order="F")

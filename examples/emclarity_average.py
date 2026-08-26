@@ -34,6 +34,7 @@ def main():
     ap.add_argument("--box", type=int, default=90, help="extraction box (match the emClarity ref)")
     ap.add_argument("--transpose", action="store_true", help="use Rᵀ (invert) — the convention sweep")
     ap.add_argument("--symmetry", default="C1", help="point group for averaging")
+    ap.add_argument("--wedge", action="store_true", help="missing-wedge weighting from the tilt geometry")
     ap.add_argument("--n", type=int, default=0, help="cap particles PER TOMOGRAM (0 = all) for a quick test")
     ap.add_argument("--ref", default=None, help="emClarity reference half-map to score direct CC against")
     ap.add_argument("--out", required=True)
@@ -41,7 +42,8 @@ def main():
 
     from stopgap_py import backend
     from stopgap_py.io.mrc import read_mrc, write_mrc
-    from stopgap_py.io.emclarity import read_subtomometa, geometry_to_motl
+    from stopgap_py.io.emclarity import read_subtomometa, geometry_to_motl, read_tilt_angles
+    from stopgap_py.filters.wedge import generate_wedge_slices
     from stopgap_py.extract.extract import extract_subtomo
     from stopgap_py.subtomo.driver import average_iteration
     from stopgap_py.filters.bandpass import bandpass_3d
@@ -74,10 +76,12 @@ def main():
             pos = np.array([motl["orig_x"][i], motl["orig_y"][i], motl["orig_z"][i]]) / args.bin
             sub = extract_subtomo(vol, pos, box)
             sn = int(motl["subtomo_num"][i])
-            subs[sn] = sub
+            subs[sn] = tn(sub)                     # keep on HOST; averaging streams one box→GPU at a time
             for f in MOTL_FIELDS:
                 kept[f].append(motl[f][i])
         del vol
+        if hasattr(backend, "free_pool"):
+            backend.free_pool()                    # release the tomogram's GPU allocation
     kept = {f: np.array(kept[f], dtype=object if f == "halfset" else float) for f in MOTL_FIELDS}
     print(f"extracted {len(subs)} subvolumes @ {box}³ (bin{args.bin}, {4.716:.3f} Å/px nominal)")
 
@@ -91,8 +95,18 @@ def main():
     cube = (0.5 * (1 + xp.cos(np.pi * xp.clip(d / (box // 2), 0, 1)))).astype(backend.FLOAT)
     bpf = bandpass_3d(box, box // 3, 3, 1, 2)
 
+    # missing-wedge weighting: build the wedge (centred layout) from the tilt geometry and pass
+    # it as the reference filter, so accumulate_particle rotates it per-particle and the Wiener
+    # reweight compensates the unsampled cone. All series here share the tilt scheme → one wedge.
+    rfilt = ones
+    if args.wedge:
+        tilts_by_tomo = read_tilt_angles(args.mat)
+        tilts = tilts_by_tomo[sorted(tilts_by_tomo)[0]]
+        rfilt = generate_wedge_slices(box, list(tilts), shift=False)["bin_wedge"]
+        print(f"wedge from {len(tilts)} tilts [{min(tilts):.0f}, {max(tilts):.0f}]°")
+
     t = time.perf_counter()
-    avg = average_iteration(kept, subs, mask, ones, ones, ones, cube, bpf,
+    avg = average_iteration(kept, subs, mask, ones, rfilt, ones, cube, bpf,
                             fthresh=1000.0, symmetry=args.symmetry)
     print(f"averaged in {time.perf_counter() - t:.0f}s  (counts {avg['counts']})")
 
