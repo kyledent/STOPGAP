@@ -16,6 +16,7 @@ from collections import namedtuple
 from .pipeline.extract_run import EXTRACT_BLOCK, STAGES as EXTRACT_STAGES
 from .pipeline.subtomo_run import SUBTOMO_BLOCK, STAGES as SUBTOMO_STAGES
 from .pipeline.tm_run import TM_BLOCK, STAGES as TM_STAGES
+from .pipeline.pca_run import PCA_BLOCK, STAGES as PCA_STAGES
 from .pipeline.tube_ps_run import TPS_BLOCK, STAGES as TPS_STAGES
 from .pipeline.vmap_run import VMAP_BLOCK, STAGES as VMAP_STAGES
 
@@ -94,12 +95,24 @@ TPS_PARAMS = [
     Spec("--iteration", "iteration", int, 1, "motl iteration"),
 ]
 
+# PCA classification (deprecated upstream) — SVD of aligned particles + k-means.
+PCA_PARAMS = [
+    Spec("--motl-name", "motl_name", str, None, "motivelist root name (in lists/)"),
+    Spec("--mask-name", "mask_name", str, None, "mask (in masks/)"),
+    Spec("--subtomo-name", "subtomo_name", str, "subtomo", "subtomogram root name"),
+    Spec("--n-classes", "n_classes", int, 2, "number of k-means classes"),
+    Spec("--n-eigs", "n_eigs", int, 10, "eigenvolumes to keep"),
+    Spec("--eig-name", "eig_name", str, "eigvol", "eigenvolume root name"),
+    Spec("--iteration", "iteration", int, 1, "motl iteration"),
+]
+
 _TASK = {
     "tm": (TM_PARAMS, TM_BLOCK, TM_STAGES),
     "subtomo": (SUBTOMO_PARAMS, SUBTOMO_BLOCK, SUBTOMO_STAGES),
     "extract": (EXTRACT_PARAMS, EXTRACT_BLOCK, EXTRACT_STAGES),
     "vmap": (VMAP_PARAMS, VMAP_BLOCK, VMAP_STAGES),
     "tube_ps": (TPS_PARAMS, TPS_BLOCK, TPS_STAGES),
+    "pca": (PCA_PARAMS, PCA_BLOCK, PCA_STAGES),
 }
 
 
@@ -132,7 +145,7 @@ def build_param(task, ns):
     """Namespace → ``(block, fields, rows)`` ready for write_params (completion flags added)."""
     params, block, stages = _TASK[task]
     base = {s.field: getattr(ns, s.field) for s in params}
-    if task in ("tm", "extract", "vmap", "tube_ps"):   # single-row jobs (no iteration expansion)
+    if task in ("tm", "extract", "vmap", "tube_ps", "pca"):   # single-row jobs (no iteration expansion)
         row = dict(base)
         for st in stages:
             row[st] = 0

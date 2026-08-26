@@ -62,9 +62,12 @@ def test_angles_writes_csv(tmp_path):
     assert arr.ndim == 2 and arr.shape[1] == 3
 
 
-def test_pending_runner_exits_2(tmp_path, capsys):
-    assert main(["pca", "run", str(tmp_path / "x.star")]) == 2   # pca runner not landed yet
-    assert "no runner yet" in capsys.readouterr().err
+def test_run_rejects_unknown_star_block(tmp_path):
+    # all six tasks now have runners; the remaining clean-error path is an unrecognised param block
+    p = tmp_path / "bad.star"
+    p.write_text("\ndata_not_a_stopgap_block\n\n loop_\n_x\n 1\n")
+    with pytest.raises(SystemExit):
+        main(["run", str(p)])
 
 
 def test_subtomo_parse_expands_iterations(tmp_path):
@@ -156,6 +159,40 @@ def test_wedgelist_build_roundtrip(tmp_path):
     assert int(e["tomo_num"]) == 2 and len(e["tilt_angle"]) == 41
     assert e["tilt_angle"].min() == -60 and e["tilt_angle"].max() == 60
     assert e["voltage"] == pytest.approx(300) and e["cs"] == pytest.approx(2.7)
+
+
+def test_pca_runner_classifies(tmp_path):
+    from stopgap_py.io.mrc import write_mrc
+    from stopgap_py.io.motl import empty_motl, write_motl, read_motl
+    box = 16
+
+    def struct(centers, s=2.0):
+        ax = np.arange(box)
+        X, Y, Z = np.meshgrid(ax, ax, ax, indexing="ij")
+        return sum(np.exp(-((X - c[0]) ** 2 + (Y - c[1]) ** 2 + (Z - c[2]) ** 2) / (2 * s ** 2))
+                   for c in centers).astype(np.float32)
+    for sub in ("lists", "ref", "masks", "subtomograms"):
+        (tmp_path / sub).mkdir()
+    ax = np.arange(box) - box // 2
+    X, Y, Z = np.meshgrid(ax, ax, ax, indexing="ij")
+    dd = np.sqrt(X * X + Y * Y + Z * Z)
+    write_mrc(str(tmp_path / "masks" / "mask.mrc"), (dd < 0.45 * box).astype(np.float32))
+    ref1, ref2 = struct([(8, 8, 8)]), struct([(5, 8, 8), (11, 8, 8)])
+    truth, m = [1, 1, 1, 1, 2, 2, 2, 2], empty_motl(8)
+    for i in range(8):
+        base = ref1 if truth[i] == 1 else ref2
+        write_mrc(str(tmp_path / "subtomograms" / f"subtomo_{i + 1}.mrc"),
+                  base + np.random.default_rng(i).normal(0, 0.08, base.shape))
+        m["motl_idx"][i] = i + 1; m["subtomo_num"][i] = i + 1
+        m["halfset"][i] = "A" if i % 2 == 0 else "B"; m["class"][i] = 1
+    write_motl(str(tmp_path / "lists" / "allmotl_1.star"), m)
+    assert main(["pca", "parse", "--motl-name", "allmotl", "--mask-name", "mask", "--n-classes",
+                 "2", "--n-eigs", "5", "--eig-name", "eig", "-o", str(tmp_path / "p.star"),
+                 "--run", "--root", str(tmp_path)]) == 0
+    labels = [int(v) for v in read_motl(str(tmp_path / "lists" / "allmotl_2.star"))["class"]]
+    # k-means labels are arbitrary up to permutation: the two groups must be cleanly separated
+    assert len(set(labels[:4])) == 1 and len(set(labels[4:])) == 1 and set(labels[:4]) != set(labels[4:])
+    assert (tmp_path / "ref" / "eig_1_1.mrc").exists()
 
 
 def test_vmap_and_tube_ps_runners(tmp_path):

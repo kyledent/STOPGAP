@@ -21,7 +21,7 @@ from . import __version__, backend
 from .constants import STAR_BLOCK_TO_SUBPROGRAM
 
 TASKS = ("subtomo", "tm", "extract", "pca", "vmap", "tube_ps")
-RUNNABLE = ("subtomo", "tm", "extract", "vmap", "tube_ps")   # landed runners; pca stubs (needs covar matrix)
+RUNNABLE = ("subtomo", "tm", "extract", "vmap", "tube_ps", "pca")   # all tasks have landed runners
 
 
 # ── STAR-block dispatch (the MATLAB core's behaviour) ────────────────────────────────────────
@@ -86,6 +86,17 @@ def _default_paths(sub, rootdir):
                     "vmap_out": j("ref", f"{row.get('vmap_name', 'vmap')}_{it}.mrc")}
         return f
 
+    if sub == "pca":
+        def f(row):
+            it = row.get("iteration", 1)
+            mn = row.get("motl_name", "allmotl")
+            return {"motl_in": j("lists", f"{mn}_{it}.star"),
+                    "motl_out": j("lists", f"{mn}_{it + 1}.star"),
+                    "mask": j("masks", f"{row.get('mask_name', 'mask')}.mrc"),
+                    "subtomo": lambda num: j("subtomograms", f"{row.get('subtomo_name', 'subtomo')}_{num}.mrc"),
+                    "eigvol": lambda k: j("ref", f"{row.get('eig_name', 'eigvol')}_{k}_{it}.mrc")}
+        return f
+
     if sub == "tube_ps":
         def f(row):
             it = row.get("iteration", 1)
@@ -136,6 +147,9 @@ def _run_task(task, paramfile, rootdir):
     elif task == "tube_ps":
         from .pipeline.tube_ps_run import run_tube_ps
         ran = run_tube_ps(paramfile, paths)
+    elif task == "pca":
+        from .pipeline.pca_run import run_pca
+        ran = run_pca(paramfile, paths)
     else:
         raise NotImplementedError(
             f"'{task} run' has no runner yet — {task} exists as library functions "
