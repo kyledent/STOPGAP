@@ -41,6 +41,8 @@ MSK = "benchmarks/fsc_phase_randomization/mask_optimisation.py"
 MSK_CMD = "python3 mask_optimisation.py --maps <maps> --out <fig> --repeats 20 --seeds 3"
 RAD = "benchmarks/fsc_phase_randomization/radial_agreement.py"
 RAD_CMD = "python3 radial_agreement.py --maps <maps> --out <fig> --repeats 10 --n-annuli 6"
+FALLOFF = "benchmarks/fsc_phase_randomization/symmetry_falloff.py"
+FALLOFF_CMD = "python3 symmetry_falloff.py --maps <maps> --out <fig>"
 STUDY2 = "benchmarks/fsc_phase_randomization/symmetry_study.py"
 STUDY2_CMD = "python3 symmetry_study.py --maps <maps> --out <fig> --order 2 --repeat-A 33.8"
 SYM = "benchmarks/fsc_phase_randomization/symmetry_evaluation.py"
@@ -89,6 +91,8 @@ FIGURE_CODE = {
     "fig18_symmetry_axis_search.png": (POSER, POSER_CMD),
     "symmetry_axis_search_results.json": (POSER, POSER_CMD),
     "fig19_symmetry_masking.png": (STUDY2, STUDY2_CMD),
+    "fig21_symmetry_falloff.png": (FALLOFF, FALLOFF_CMD),
+    "symmetry_falloff_results.json": (FALLOFF, FALLOFF_CMD),
     "fig20_symmetry_resolved.png": (STUDY2, STUDY2_CMD),
     "symmetry_study_results.json": (STUDY2, STUDY2_CMD),
     "publication_results.json": (PUB, PUB_CMD),
@@ -103,6 +107,7 @@ SUPPORT = [
     "benchmarks/fsc_phase_randomization/fsc_core.py",
     "benchmarks/fsc_phase_randomization/study_config.py",
     "benchmarks/fsc_phase_randomization/symmetry_score.py",
+    "benchmarks/fsc_phase_randomization/symmetry_study.py",
     "benchmarks/fsc_phase_randomization/resample.py",
     "benchmarks/fsc_phase_randomization/make_all_figures.py",
     "benchmarks/fsc_phase_randomization/oracle/fsc_oracle.sgcmds",
