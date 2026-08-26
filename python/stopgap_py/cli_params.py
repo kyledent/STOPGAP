@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections import namedtuple
 
+from .pipeline.extract_run import EXTRACT_BLOCK, STAGES as EXTRACT_STAGES
 from .pipeline.subtomo_run import SUBTOMO_BLOCK, STAGES as SUBTOMO_STAGES
 from .pipeline.tm_run import TM_BLOCK, STAGES as TM_STAGES
 
@@ -58,9 +59,22 @@ SUBTOMO_PARAMS = [
     Spec("--fthresh", "fthresh", float, 800.0, "Fourier dynamic-range threshold"),
 ]
 
+# Subtomogram extraction — cut a box at each motl position from the tomograms.
+EXTRACT_PARAMS = [
+    Spec("--motl-name", "motl_name", str, None, "motivelist root name (in lists/)"),
+    Spec("--tomodir", "tomodir", str, "none", "tomogram directory ('none' = <root>/tomo)"),
+    Spec("--subtomo-name", "subtomo_name", str, "subtomo", "output subtomogram root name"),
+    Spec("--boxsize", "boxsize", int, None, "extraction box edge (voxels)"),
+    Spec("--pixelsize", "pixelsize", float, 1.0, "pixel size (Å)"),
+    Spec("--binning", "binning", int, 1, "positions ÷ binning to index the tomogram"),
+    Spec("--iteration", "iteration", int, 1, "motl iteration to extract"),
+    Spec("--output-format", "output_format", str, "mrc", "subtomogram format"),
+]
+
 _TASK = {
     "tm": (TM_PARAMS, TM_BLOCK, TM_STAGES),
     "subtomo": (SUBTOMO_PARAMS, SUBTOMO_BLOCK, SUBTOMO_STAGES),
+    "extract": (EXTRACT_PARAMS, EXTRACT_BLOCK, EXTRACT_STAGES),
 }
 
 
@@ -93,7 +107,7 @@ def build_param(task, ns):
     """Namespace → ``(block, fields, rows)`` ready for write_params (completion flags added)."""
     params, block, stages = _TASK[task]
     base = {s.field: getattr(ns, s.field) for s in params}
-    if task == "tm":
+    if task in ("tm", "extract"):                  # single-row jobs (no iteration expansion)
         row = dict(base)
         for st in stages:
             row[st] = 0

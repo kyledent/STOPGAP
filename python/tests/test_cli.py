@@ -63,7 +63,7 @@ def test_angles_writes_csv(tmp_path):
 
 
 def test_pending_runner_exits_2(tmp_path, capsys):
-    assert main(["extract", "run", str(tmp_path / "x.star")]) == 2
+    assert main(["pca", "run", str(tmp_path / "x.star")]) == 2   # pca runner not landed yet
     assert "no runner yet" in capsys.readouterr().err
 
 
@@ -116,3 +116,28 @@ def test_tm_parse_then_run_roundtrip(tmp_path):
                  "--threshold", "0.3", "--d-cut", "8", "-o", param]) == 0
     assert main(["tm", "run", param, str(tmp_path)]) == 0
     assert len(read_motl(str(tmp_path / "lists" / "picks_1.star"))["motl_idx"]) >= 1
+
+
+def test_extract_parse_then_run(tmp_path):
+    from stopgap_py.io.mrc import write_mrc, read_mrc
+    from stopgap_py.io.motl import empty_motl, write_motl
+    for d in ("tomo", "lists", "subtomograms"):
+        (tmp_path / d).mkdir()
+    g = np.arange(40, dtype=np.float32)
+    gx, gy, _ = np.meshgrid(g, g, g, indexing="ij")
+    tomo = (0.1 * np.sin(gx / 3) + 0.1 * np.cos(gy / 4)).astype(np.float32)
+    tomo[18:22, 18:22, 18:22] += 1.0
+    write_mrc(str(tmp_path / "tomo" / "1.rec"), tomo)
+    m = empty_motl(2)
+    for i, (x, y, z) in enumerate([(20, 20, 20), (10, 15, 25)]):
+        m["motl_idx"][i] = i + 1; m["subtomo_num"][i] = i + 1; m["tomo_num"][i] = 1
+        m["halfset"][i] = "A" if i % 2 == 0 else "B"
+        m["orig_x"][i] = x; m["orig_y"][i] = y; m["orig_z"][i] = z
+        m["score"][i] = 1.0; m["class"][i] = 1
+    write_motl(str(tmp_path / "lists" / "picks_1.star"), m)
+    param = str(tmp_path / "ex.star")
+    assert main(["extract", "parse", "--motl-name", "picks", "--boxsize", "16",
+                 "--iteration", "1", "-o", param, "--run", "--root", str(tmp_path)]) == 0
+    subs = sorted((tmp_path / "subtomograms").glob("*.mrc"))
+    assert [p.name for p in subs] == ["subtomo_1.mrc", "subtomo_2.mrc"]
+    assert np.asarray(read_mrc(str(subs[0]))).shape == (16, 16, 16)

@@ -21,7 +21,7 @@ from . import __version__, backend
 from .constants import STAR_BLOCK_TO_SUBPROGRAM
 
 TASKS = ("subtomo", "tm", "extract", "pca", "vmap", "tube_ps")
-RUNNABLE = ("subtomo", "tm")   # have landed runners; the rest stub until their rung lands
+RUNNABLE = ("subtomo", "tm", "extract")   # have landed runners; the rest stub until their rung lands
 
 
 # ── STAR-block dispatch (the MATLAB core's behaviour) ────────────────────────────────────────
@@ -56,6 +56,26 @@ def _default_paths(sub, rootdir):
                     "motl_out": j("lists", f"{row.get('motl_name', 'motl')}_{t}.star")}
         return f
 
+    if sub == "extract":
+        def f(row):
+            it = row.get("iteration", 1)
+            mn = row.get("motl_name", "allmotl")
+            td = row.get("tomodir", "none")
+            base = j("tomo") if td in ("none", "", None) else \
+                (td if os.path.isabs(str(td)) else j(str(td)))
+
+            def tomo_path(tn):
+                for ext in (".rec", ".mrc"):
+                    p = os.path.join(base, f"{tn}{ext}")
+                    if os.path.exists(p):
+                        return p
+                return os.path.join(base, f"{tn}.rec")
+            return {"motl_in": j("lists", f"{mn}_{it}.star"),
+                    "tomogram": tomo_path,
+                    "subtomo_out": lambda num: j("subtomograms",
+                                                 f"{row.get('subtomo_name', 'subtomo')}_{num}.mrc")}
+        return f
+
     def f(row):
         it = row.get("iteration", 1)
         return {"motl_in": j("lists", f"{row.get('motl_name', 'allmotl')}_{it}.star"),
@@ -81,6 +101,9 @@ def _run_task(task, paramfile, rootdir):
     elif task == "subtomo":
         from .pipeline.subtomo_run import run_subtomo
         ran = run_subtomo(paramfile, paths)
+    elif task == "extract":
+        from .pipeline.extract_run import run_extract
+        ran = run_extract(paramfile, paths)
     else:
         raise NotImplementedError(
             f"'{task} run' has no runner yet — {task} exists as library functions "
