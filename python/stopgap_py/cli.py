@@ -104,11 +104,22 @@ def cmd_task_run(args):
 
 
 def cmd_task_parse(args):
-    raise NotImplementedError(
-        f"'{args._task} parse' (write a params.star from flags) is the next CLI rung. For now, "
-        f"param-file-first: run an existing STOPGAP '{args._task}' params.star with "
-        f"'stopgap {args._task} run <params.star>', or hand-write one (see the manual's parameter "
-        f"tables / STOPGAP/CLI_DESIGN.md).")
+    from . import cli_params
+    from .io.params import write_params, read_params
+    if not cli_params.parseable(args._task):
+        raise NotImplementedError(
+            f"'{args._task} parse' has no parameter set yet (only tm/subtomo do). Hand-write the "
+            f"param file per the manual's tables, or use 'stopgap {args._task} run <params.star>'.")
+    block, fields, rows = cli_params.build_param(args._task, args)
+    import os
+    if getattr(args, "append", False) and os.path.exists(args.output):
+        _f, old = read_params(args.output, block)
+        rows = old + rows                          # STOPGAP job-queue append
+    write_params(args.output, block, fields, rows)
+    print(f"stopgap {args._task} parse: wrote {len(rows)} job(s) → {args.output}")
+    if getattr(args, "run", False):                # one-shot: parse then run
+        return _run_task(args._task, args.output, getattr(args, "rootdir", None))
+    return 0
 
 
 def cmd_import_emclarity(args):
@@ -224,6 +235,9 @@ def build_parser():
         tr.set_defaults(func=cmd_task_run, _task=task)
         pa = tsub.add_parser("parse", help=f"write a {task} params.star from flags (mirrors the bash parser)")
         pa.add_argument("-o", "--output", required=True)
+        from . import cli_params as _cp
+        if _cp.parseable(task):
+            _cp.add_parse_args(pa, task)
         pa.set_defaults(func=cmd_task_parse, _task=task)
 
     # import <format>

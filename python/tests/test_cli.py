@@ -65,3 +65,54 @@ def test_angles_writes_csv(tmp_path):
 def test_pending_runner_exits_2(tmp_path, capsys):
     assert main(["extract", "run", str(tmp_path / "x.star")]) == 2
     assert "no runner yet" in capsys.readouterr().err
+
+
+def test_subtomo_parse_expands_iterations(tmp_path):
+    from stopgap_py.io.params import read_params
+    out = str(tmp_path / "sub.star")
+    assert main(["subtomo", "parse", "--mode", "ali_singleref", "--motl-name", "allmotl",
+                 "--ref-name", "ref", "--mask-name", "mask", "--angincr", "15",
+                 "--startidx", "1", "--iteration", "3", "-o", out]) == 0
+    fields, rows = read_params(out)
+    assert [r["iteration"] for r in rows] == [1, 2, 3]        # one row per alignment iteration
+    assert all(r["completed_ali"] == 0 and r["completed_avg"] == 0 for r in rows)
+    assert rows[0]["subtomo_mode"] == "ali_singleref" and rows[0]["angincr"] == 15
+
+
+def test_parse_append_accumulates(tmp_path):
+    from stopgap_py.io.params import read_params
+    out = str(tmp_path / "tm.star")
+    base = ["tm", "parse", "--tmpl-name", "t", "--mask-name", "m", "--anglist-name", "a",
+            "--motl-name", "p", "-o", out]
+    assert main(base + ["--tomo-num", "1"]) == 0
+    assert main(base + ["--tomo-num", "2", "--append"]) == 0
+    _f, rows = read_params(out)
+    assert [r["tomo_num"] for r in rows] == [1, 2]           # job queue appended
+
+
+def test_tm_parse_then_run_roundtrip(tmp_path):
+    from stopgap_py.io.mrc import write_mrc
+    from stopgap_py.io.motl import read_motl
+    from stopgap_py import backend
+    xp = backend.xp
+    for d in ("tomo", "tmpl", "masks", "lists", "maps"):
+        (tmp_path / d).mkdir()
+    ax = xp.arange(16, dtype=backend.FLOAT)
+    x, y, z = xp.meshgrid(ax, ax, ax, indexing="ij")
+    tmpl = xp.exp(-((x - 8.5) ** 2 + (y - 8.5) ** 2 + (z - 8.5) ** 2) / 6) + 0.1 * xp.sin(x)
+    dd = xp.sqrt((x - 8.5) ** 2 + (y - 8.5) ** 2 + (z - 8.5) ** 2)
+    write_mrc(str(tmp_path / "tmpl" / "template.mrc"), tmpl)
+    write_mrc(str(tmp_path / "masks" / "mask.mrc"), (dd < 7).astype(backend.FLOAT))
+    g = xp.arange(40, dtype=backend.FLOAT)
+    gx, gy, _ = xp.meshgrid(g, g, g, indexing="ij")
+    tomo = backend.to_numpy(0.1 * xp.sin(gx / 3) + 0.1 * xp.cos(gy / 4))
+    tomo[13:29, 13:29, 13:29] += backend.to_numpy(tmpl)
+    write_mrc(str(tmp_path / "tomo" / "1.mrc"), tomo.astype(np.float32))
+    np.savetxt(str(tmp_path / "lists" / "angles.csv"),
+               np.array([[0, 0, 0], [30, 0, 0]], dtype=float), delimiter=",")
+    param = str(tmp_path / "param.star")
+    assert main(["tm", "parse", "--tomo-num", "1", "--tmpl-name", "template", "--mask-name", "mask",
+                 "--anglist-name", "angles", "--motl-name", "picks", "--tilesize", "32",
+                 "--threshold", "0.3", "--d-cut", "8", "-o", param]) == 0
+    assert main(["tm", "run", param, str(tmp_path)]) == 0
+    assert len(read_motl(str(tmp_path / "lists" / "picks_1.star"))["motl_idx"]) >= 1
