@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Part of STOPGAP-python, a derivative work of STOPGAP (W. Wan, wan-lab-vanderbilt).
-"""Command-line entry point.
+"""``stopgap`` command-line interface (design: STOPGAP/CLI_DESIGN.md).
 
-Dispatch mirrors upstream ``src/stopgap/stopgap.m``: a STOPGAP job is defined by a
-STAR parameter file whose *data-block name* selects the subprogram. For backward
-compatibility we accept the same param file and route on that block name; explicit
-subcommands (``stopgap tm ...`` etc.) are also provided.
+Mirrors STOPGAP's model: a STAR **parameter file** is the unit of work (a resumable job queue),
+run through a task runner. Param-file first — ``stopgap <task> run params.star`` runs/continues an
+existing STOPGAP project; ``parse`` and the one-shot ``--flags`` form are conveniences that write
+the same ``.star``. The cluster-era run-script/watcher/MPI/local-copy layers are replaced by
+``--backend`` + the in-process resumable ``JobLedger``. Option names mirror the manual's parameter
+names (``--lp-rad``, ``--angincr``, ``--mode``); a generated ``.star`` is 1:1 with the MATLAB parser.
 
-M0: the router and ``--version``/``--backend`` are wired; subprograms raise
-``NotImplementedError`` until their ROADMAP rung lands.
+argparse, stdlib-only. Task runners that have not landed yet raise a clear ``NotImplementedError``
+naming their ROADMAP rung, so the command tree is complete and honest.
 """
 from __future__ import annotations
 
@@ -18,13 +20,14 @@ import sys
 from . import __version__, backend
 from .constants import STAR_BLOCK_TO_SUBPROGRAM
 
-SUBPROGRAMS = ("tm", "subtomo", "extract", "pca", "vmap", "tube_ps")
+TASKS = ("subtomo", "tm", "extract", "pca", "vmap", "tube_ps")
+RUNNABLE = ("subtomo", "tm")   # have landed runners; the rest stub until their rung lands
 
 
-def _peek_star_block(param_path: str) -> str | None:
-    """Return the first ``data_<block>`` name in a STAR file (dispatch key)."""
+# ── STAR-block dispatch (the MATLAB core's behaviour) ────────────────────────────────────────
+def _peek_star_block(param_path):
     try:
-        with open(param_path, "r") as fh:
+        with open(param_path) as fh:
             for line in fh:
                 line = line.split("#", 1)[0].strip()
                 if line.startswith("data_"):
@@ -34,45 +37,8 @@ def _peek_star_block(param_path: str) -> str | None:
     return None
 
 
-def _resolve_subprogram(args) -> str:
-    if args.subprogram in SUBPROGRAMS:
-        return args.subprogram
-    if args.subprogram == "run":
-        block = _peek_star_block(args.paramfile)
-        sub = STAR_BLOCK_TO_SUBPROGRAM.get(block or "")
-        if sub is None:
-            raise SystemExit(
-                f"cannot dispatch: param file {args.paramfile!r} has no recognised "
-                f"data_ block (found {block!r})"
-            )
-        return sub
-    raise SystemExit(f"unknown subprogram {args.subprogram!r}")
-
-
-def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="stopgap", description=__doc__.splitlines()[0])
-    p.add_argument("--version", action="version",
-                   version=f"stopgap_py {__version__} ({backend.info()})")
-    sub = p.add_subparsers(dest="subprogram", required=True)
-    # `run` dispatches on the STAR data-block, like the MATLAB binary.
-    r = sub.add_parser("run", help="dispatch on the param file's data_ block name")
-    r.add_argument("paramfile")
-    r.add_argument("rootdir", nargs="?", default=".")
-    # explicit per-subprogram entry points
-    for name in SUBPROGRAMS:
-        s = sub.add_parser(name, help=f"{name} subprogram")
-        s.add_argument("paramfile")
-        s.add_argument("rootdir", nargs="?", default=".")
-    return p
-
-
 def _default_paths(sub, rootdir):
-    """A best-effort STOPGAP-style path builder from a param row (customizable).
-
-    Resolves standard names (``*_name`` fields) under ``rootdir/<subdir>/``. Real projects
-    can pass their own ``paths(row)`` to :func:`stopgap_py.pipeline.tm_run.run_tm` /
-    ``run_subtomo`` directly; this covers the common layout.
-    """
+    """STOPGAP-style path builder from a param row (the common lists/ref/masks/... layout)."""
     import os
 
     def j(*a):
@@ -89,7 +55,7 @@ def _default_paths(sub, rootdir):
                     "omap_out": j("maps", f"{row.get('omap_name', 'omap')}_{t}.mrc"),
                     "motl_out": j("lists", f"{row.get('motl_name', 'motl')}_{t}.star")}
         return f
-    # subtomo
+
     def f(row):
         it = row.get("iteration", 1)
         return {"motl_in": j("lists", f"{row.get('motl_name', 'allmotl')}_{it}.star"),
@@ -105,26 +71,218 @@ def _default_paths(sub, rootdir):
     return f
 
 
-def main(argv=None) -> int:
+def _run_task(task, paramfile, rootdir):
     import os
-
-    args = build_parser().parse_args(argv)
-    sub = _resolve_subprogram(args)
-    rootdir = getattr(args, "rootdir", ".") or os.path.dirname(os.path.abspath(args.paramfile))
-    paths = _default_paths(sub, rootdir)
-
-    if sub == "tm":
+    rootdir = rootdir or os.path.dirname(os.path.abspath(paramfile)) or "."
+    paths = _default_paths(task, rootdir)
+    if task == "tm":
         from .pipeline.tm_run import run_tm
-        ran = run_tm(args.paramfile, paths)
-    elif sub == "subtomo":
+        ran = run_tm(paramfile, paths)
+    elif task == "subtomo":
         from .pipeline.subtomo_run import run_subtomo
-        ran = run_subtomo(args.paramfile, paths)
+        ran = run_subtomo(paramfile, paths)
     else:
         raise NotImplementedError(
-            f"subprogram {sub!r} has no runner yet (extract/pca/vmap/tube_ps are library "
-            f"functions; see stopgap_py.{sub}). tm and subtomo are runnable.")
-    print(f"stopgap {sub}: ran {ran} job(s)")
+            f"'{task} run' has no runner yet — {task} exists as library functions "
+            f"(stopgap_py.{task}); the resumable runner is its ROADMAP M7b rung. "
+            f"tm and subtomo are runnable.")
+    print(f"stopgap {task}: ran {ran} job(s)")
     return 0
+
+
+# ── command handlers ─────────────────────────────────────────────────────────────────────────
+def cmd_run(args):
+    block = _peek_star_block(args.paramfile)
+    task = STAR_BLOCK_TO_SUBPROGRAM.get(block or "")
+    if task is None:
+        raise SystemExit(f"cannot dispatch {args.paramfile!r}: unrecognised data_ block {block!r}")
+    return _run_task(task, args.paramfile, args.rootdir)
+
+
+def cmd_task_run(args):
+    return _run_task(args._task, args.paramfile, args.rootdir)
+
+
+def cmd_task_parse(args):
+    raise NotImplementedError(
+        f"'{args._task} parse' (write a params.star from flags) is the next CLI rung. For now, "
+        f"param-file-first: run an existing STOPGAP '{args._task}' params.star with "
+        f"'stopgap {args._task} run <params.star>', or hand-write one (see the manual's parameter "
+        f"tables / STOPGAP/CLI_DESIGN.md).")
+
+
+def cmd_import_emclarity(args):
+    from .io.emclarity import read_subtomometa, geometry_to_motl, count_particles
+    from .io.motl import write_motl
+    geom = read_subtomometa(args.mat, cycle=args.cycle, geometry=args.geometry)
+    motl, _ = geometry_to_motl(geom, transpose=args.transpose)
+    write_motl(args.output, motl)
+    print(f"stopgap import emclarity: {count_particles(geom)} particles from {len(geom)} "
+          f"tomograms → {args.output}  (transpose={args.transpose})")
+    return 0
+
+
+def cmd_mask_sphere(args):
+    import numpy as np
+    from .io.mrc import write_mrc
+    box = args.box
+    ax = np.arange(box, dtype=np.float32) - box // 2
+    X, Y, Z = np.meshgrid(ax, ax, ax, indexing="ij")
+    r = np.sqrt(X * X + Y * Y + Z * Z)
+    m = (r <= args.radius).astype(np.float32)         # sg_sphere: unit core within radius
+    if args.sigma > 0:                                # + Gaussian taper of width sigma outside
+        shell = r > args.radius
+        m[shell] = np.exp(-((r[shell] - args.radius) ** 2) / (2 * args.sigma ** 2)).astype(np.float32)
+    write_mrc(args.output, m)
+    print(f"stopgap mask sphere: {box}³ radius={args.radius} sigma={args.sigma} → {args.output}")
+    return 0
+
+
+def cmd_fsc(args):
+    import numpy as np
+    from .io.mrc import read_mrc
+    from .subtomo.fsc import fsc as fsc_fn
+    xp = backend.xp
+    a = read_mrc(args.refA, xp_out=True)
+    b = read_mrc(args.refB, xp_out=True)
+    mask = read_mrc(args.mask, xp_out=True) if args.mask else xp.ones(a.shape, dtype=backend.FLOAT)
+    curve = backend.to_numpy(fsc_fn(a, b, mask, symmetry=args.symmetry))
+    box = int(a.shape[0])
+    print(f"stopgap fsc: {box}³ symmetry={args.symmetry}"
+          + (f" @ {args.pixel_size} Å/px" if args.pixel_size else ""))
+    for thr in (0.5, 0.143):
+        below = np.where(curve < thr)[0]
+        if below.size:
+            shell = int(below[0])
+            res = (box * args.pixel_size / shell) if (args.pixel_size and shell) else None
+            print(f"  FSC {thr}: shell {shell}" + (f" ≈ {res:.1f} Å" if res else ""))
+        else:
+            print(f"  FSC {thr}: not crossed in range")
+    print("  curve:", np.round(curve[:min(12, curve.size)], 3))
+    return 0
+
+
+def cmd_motl_info(args):
+    import numpy as np
+    from .io.motl import read_motl
+    motl = read_motl(args.motl)
+    n = len(motl["motl_idx"])
+    half = np.array([str(h) for h in motl["halfset"]])
+    sc = np.array(motl["score"], dtype=float)
+    print(f"stopgap motl info: {args.motl}")
+    print(f"  {n} entries; halfset A/B = {(half == 'A').sum()}/{(half == 'B').sum()}")
+    print(f"  tomograms = {sorted(set(int(t) for t in motl['tomo_num']))}")
+    print(f"  score [{sc.min():.3f}, {sc.max():.3f}] median {np.median(sc):.3f}")
+    print(f"  classes = {sorted(set(int(c) for c in motl['class']))}")
+    return 0
+
+
+def cmd_angles(args):
+    import numpy as np
+    from .subtomo.angles import calculate_cone_angle_list
+    anglist = calculate_cone_angle_list(args.angincr, args.angiter, args.phi_angincr,
+                                        args.phi_angiter, args.cone_search_type)
+    arr = np.asarray(anglist, dtype=float)
+    if arr.ndim == 2 and arr.shape[0] == 3:
+        arr = arr.T
+    np.savetxt(args.output, arr, delimiter=",", fmt="%.4f")
+    print(f"stopgap angles: {len(arr)} orientations (angincr={args.angincr}) → {args.output}")
+    return 0
+
+
+def cmd_wedgelist_info(args):
+    from .io.wedgelist import read_wedgelist
+    wl = read_wedgelist(args.wedgelist)
+    print(f"stopgap wedgelist info: {args.wedgelist}: {len(wl)} tomogram(s)")
+    for e in wl[:10]:
+        nt = len(e.get("tilt_angle", []))
+        print(f"  tomo {e.get('tomo_num')}: {nt} tilts, pixelsize {e.get('pixelsize')}")
+    return 0
+
+
+# ── parser tree ───────────────────────────────────────────────────────────────────────────────
+def build_parser():
+    p = argparse.ArgumentParser(prog="stopgap", description="STOPGAP-python: subtomogram averaging.")
+    p.add_argument("--version", action="version",
+                   version=f"stopgap_py {__version__} ({backend.info()})")
+    p.add_argument("--backend", choices=("numpy", "cupy"),
+                   help="compute backend (else $STOPGAP_BACKEND / auto)")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    # run: dispatch on the STAR data_ block (the MATLAB core)
+    r = sub.add_parser("run", help="run a param file; dispatch on its data_ block")
+    r.add_argument("paramfile"); r.add_argument("rootdir", nargs="?", default=None)
+    r.set_defaults(func=cmd_run)
+
+    # per-task: run + parse
+    for task in TASKS:
+        tp = sub.add_parser(task, help=f"{task} task"
+                            + ("" if task in RUNNABLE else " (runner pending)"))
+        tsub = tp.add_subparsers(dest="action", required=True)
+        tr = tsub.add_parser("run", help=f"run/continue a {task} params.star (resumable)")
+        tr.add_argument("paramfile"); tr.add_argument("rootdir", nargs="?", default=None)
+        tr.set_defaults(func=cmd_task_run, _task=task)
+        pa = tsub.add_parser("parse", help=f"write a {task} params.star from flags (mirrors the bash parser)")
+        pa.add_argument("-o", "--output", required=True)
+        pa.set_defaults(func=cmd_task_parse, _task=task)
+
+    # import <format>
+    imp = sub.add_parser("import", help="import external particle metadata → STOPGAP motl")
+    isub = imp.add_subparsers(dest="fmt", required=True)
+    emc = isub.add_parser("emclarity", help="emClarity subTomoMeta .mat → motl")
+    emc.add_argument("mat"); emc.add_argument("-o", "--output", required=True)
+    emc.add_argument("--cycle", default="cycle001"); emc.add_argument("--geometry", default="Avg_geometry")
+    emc.add_argument("--transpose", action="store_true", help="use Rᵀ (invert) for the rotation convention")
+    emc.set_defaults(func=cmd_import_emclarity)
+
+    # mask sphere
+    mk = sub.add_parser("mask", help="mask generation")
+    msub = mk.add_subparsers(dest="kind", required=True)
+    sph = msub.add_parser("sphere", help="sg_sphere: radius + Gaussian taper")
+    sph.add_argument("--box", type=int, required=True); sph.add_argument("--radius", type=float, required=True)
+    sph.add_argument("--sigma", type=float, default=0.0); sph.add_argument("-o", "--output", required=True)
+    sph.set_defaults(func=cmd_mask_sphere)
+
+    # fsc
+    f = sub.add_parser("fsc", help="Fourier shell correlation of two half-maps")
+    f.add_argument("refA"); f.add_argument("refB"); f.add_argument("--mask", default=None)
+    f.add_argument("--symmetry", default="C1"); f.add_argument("--pixel-size", type=float, default=None)
+    f.set_defaults(func=cmd_fsc)
+
+    # motl info
+    m = sub.add_parser("motl", help="motivelist utilities")
+    mm = m.add_subparsers(dest="op", required=True)
+    mi = mm.add_parser("info", help="summarise a motivelist"); mi.add_argument("motl")
+    mi.set_defaults(func=cmd_motl_info)
+
+    # angles
+    a = sub.add_parser("angles", help="generate a cone angular search list")
+    a.add_argument("--angincr", type=float, required=True); a.add_argument("--angiter", type=int, default=1)
+    a.add_argument("--phi-angincr", type=float, default=None); a.add_argument("--phi-angiter", type=int, default=1)
+    a.add_argument("--cone-search-type", default="complete"); a.add_argument("-o", "--output", required=True)
+    a.set_defaults(func=cmd_angles)
+
+    # wedgelist info
+    w = sub.add_parser("wedgelist", help="wedgelist utilities")
+    ww = w.add_subparsers(dest="op", required=True)
+    wi = ww.add_parser("info", help="summarise a wedgelist"); wi.add_argument("wedgelist")
+    wi.set_defaults(func=cmd_wedgelist_info)
+
+    return p
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    if getattr(args, "backend", None):
+        import os
+        os.environ["STOPGAP_BACKEND"] = args.backend
+    if args.command == "angles" and args.phi_angincr is None:
+        args.phi_angincr = args.angincr
+    try:
+        return args.func(args) or 0
+    except NotImplementedError as e:
+        print(f"stopgap: {e}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":  # pragma: no cover

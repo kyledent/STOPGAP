@@ -37,7 +37,7 @@ def _project(root):
 
 def test_cli_runs_tm(tmp_path, capsys):
     _project(tmp_path)
-    rc = cli.main(["tm", str(tmp_path / "param.star"), str(tmp_path)])
+    rc = cli.main(["tm", "run", str(tmp_path / "param.star"), str(tmp_path)])
     assert rc == 0
     assert "ran 1 job" in capsys.readouterr().out
     motl = read_motl(str(tmp_path / "lists" / "picks_1.star"))
