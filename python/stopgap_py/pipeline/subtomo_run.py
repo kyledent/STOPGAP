@@ -14,10 +14,19 @@ from .. import backend
 from ..io.mrc import read_mrc, write_mrc
 from ..io.motl import read_motl, write_motl
 from ..io.params import JobLedger
-from ..subtomo.driver import align_iteration, average_iteration
+from ..subtomo.driver import (align_iteration, align_iteration_multi, average_iteration,
+                              average_iteration_multi)
 
 SUBTOMO_BLOCK = "stopgap_subtomo_parameters"
 STAGES = ["completed_ali", "completed_avg"]
+
+
+def parse_mode(mode):
+    """``[ali|avg]_[singleref|multiref|multiclass]`` → ``(do_align, subtype)``."""
+    parts = str(mode).split("_", 1)
+    typ = parts[0] if parts else "ali"
+    subtype = parts[1] if len(parts) > 1 else "singleref"
+    return typ == "ali", subtype
 
 
 def _default_filters(box):
@@ -49,30 +58,56 @@ def run_subtomo(param_path, paths, filters=None, block=SUBTOMO_BLOCK):
         pth = paths(row)
 
         motl = read_motl(pth["motl_in"])
-        ref_a = read_mrc(pth["ref_a"], xp_out=True)
-        ref_b = read_mrc(pth.get("ref_b", pth["ref_a"]), xp_out=True)
         mask = read_mrc(pth["mask"], xp_out=True)
         ccmask = read_mrc(pth["ccmask"], xp_out=True)
         box = int(mask.shape[0])
         subtomos = {int(sn): read_mrc(pth["subtomo"](int(sn)), xp_out=True)
                     for sn in motl["subtomo_num"]}
         filt = dict(_default_filters(box), **(filters or {}))
+        do_align, subtype = parse_mode(row.get("subtomo_mode", "ali_singleref"))
+        ang = (int(row.get("angincr", 15)), int(row.get("angiter", 1)),
+               int(row.get("phi_angincr", 15)), int(row.get("phi_angiter", 1)))
+        fthresh = float(row.get("fthresh", 100.0))
+        symmetry = str(row.get("symmetry", "C1"))
 
-        new_motl = align_iteration(
-            motl, subtomos, {"A": ref_a, "B": ref_b}, mask, ccmask,
-            filt["rfilt"], filt["pfilt"], filt["bpf"],
-            int(row.get("angincr", 15)), int(row.get("angiter", 1)),
-            int(row.get("phi_angincr", 15)), int(row.get("phi_angiter", 1)), box)
-        write_motl(pth["motl_out"], new_motl)
-        led.complete(idx, "completed_ali")
-
-        avg = average_iteration(
-            new_motl, subtomos, mask, filt["pfilt"], filt["rfilt"], filt["lpf_sphere"],
-            filt["cube_mask"], filt["bpf"], float(row.get("fthresh", 100.0)),
-            symmetry=str(row.get("symmetry", "C1")))
-        write_mrc(pth["ref_out_a"], avg["ref_A"])
-        write_mrc(pth["ref_out_b"], avg["ref_B"])
-        write_mrc(pth["fom_out"], avg["fom"])
+        if subtype == "singleref":
+            ref_a = read_mrc(pth["ref_a"], xp_out=True)
+            ref_b = read_mrc(pth.get("ref_b", pth["ref_a"]), xp_out=True)
+            new_motl = align_iteration(
+                motl, subtomos, {"A": ref_a, "B": ref_b}, mask, ccmask,
+                filt["rfilt"], filt["pfilt"], filt["bpf"], *ang, box) if do_align else motl
+            write_motl(pth["motl_out"], new_motl)
+            led.complete(idx, "completed_ali")
+            avg = average_iteration(
+                new_motl, subtomos, mask, filt["pfilt"], filt["rfilt"], filt["lpf_sphere"],
+                filt["cube_mask"], filt["bpf"], fthresh, symmetry=symmetry)
+            write_mrc(pth["ref_out_a"], avg["ref_A"])
+            write_mrc(pth["ref_out_b"], avg["ref_B"])
+            write_mrc(pth["fom_out"], avg["fom"])
+        else:  # multiref / multiclass — per-class references
+            import os
+            # classes come from the reference files present on disk (multiref starts all particles
+            # in one class) unioned with any classes already in the motl (multiclass)
+            classes = {int(c) for c in motl["class"]}
+            c = 1
+            while os.path.exists(pth["class_ref_in"](c, "A")):
+                classes.add(c); c += 1
+            classes = sorted(classes)
+            class_refs = {c: {"A": read_mrc(pth["class_ref_in"](c, "A"), xp_out=True),
+                              "B": read_mrc(pth["class_ref_in"](c, "B"), xp_out=True)}
+                          for c in classes}
+            new_motl = align_iteration_multi(
+                motl, subtomos, class_refs, mask, ccmask, filt["rfilt"], filt["pfilt"],
+                filt["bpf"], *ang, box, reassign=(subtype == "multiref")) if do_align else motl
+            write_motl(pth["motl_out"], new_motl)
+            led.complete(idx, "completed_ali")
+            avgs = average_iteration_multi(
+                new_motl, subtomos, mask, filt["pfilt"], filt["rfilt"], filt["lpf_sphere"],
+                filt["cube_mask"], filt["bpf"], fthresh, symmetry=symmetry)
+            for c, a in avgs.items():
+                write_mrc(pth["class_ref_out"](c, "A"), a["ref_A"])
+                write_mrc(pth["class_ref_out"](c, "B"), a["ref_B"])
+                write_mrc(pth["class_fom_out"](c), a["fom"])
         led.complete(idx, "completed_avg")
         ran += 1
     return ran

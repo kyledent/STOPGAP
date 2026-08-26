@@ -78,16 +78,21 @@ def _default_paths(sub, rootdir):
 
     def f(row):
         it = row.get("iteration", 1)
+        rn = row.get("ref_name", "ref")
         return {"motl_in": j("lists", f"{row.get('motl_name', 'allmotl')}_{it}.star"),
                 "motl_out": j("lists", f"{row.get('motl_name', 'allmotl')}_{it + 1}.star"),
-                "ref_a": j("ref", f"{row.get('ref_name', 'ref')}_A_{it}.mrc"),
-                "ref_b": j("ref", f"{row.get('ref_name', 'ref')}_B_{it}.mrc"),
+                "ref_a": j("ref", f"{rn}_A_{it}.mrc"),
+                "ref_b": j("ref", f"{rn}_B_{it}.mrc"),
                 "mask": j("masks", f"{row.get('mask_name', 'mask')}.mrc"),
                 "ccmask": j("masks", f"{row.get('ccmask_name', 'ccmask')}.mrc"),
                 "subtomo": lambda num: j("subtomograms", f"{row.get('subtomo_name', 'subtomo')}_{num}.mrc"),
-                "ref_out_a": j("ref", f"{row.get('ref_name', 'ref')}_A_{it + 1}.mrc"),
-                "ref_out_b": j("ref", f"{row.get('ref_name', 'ref')}_B_{it + 1}.mrc"),
-                "fom_out": j("ref", f"{row.get('ref_name', 'ref')}_{it + 1}.mrc")}
+                "ref_out_a": j("ref", f"{rn}_A_{it + 1}.mrc"),
+                "ref_out_b": j("ref", f"{rn}_B_{it + 1}.mrc"),
+                "fom_out": j("ref", f"{rn}_{it + 1}.mrc"),
+                # per-class references for multiref/multiclass
+                "class_ref_in": lambda c, half: j("ref", f"{rn}_class{c}_{half}_{it}.mrc"),
+                "class_ref_out": lambda c, half: j("ref", f"{rn}_class{c}_{half}_{it + 1}.mrc"),
+                "class_fom_out": lambda c: j("ref", f"{rn}_class{c}_{it + 1}.mrc")}
     return f
 
 

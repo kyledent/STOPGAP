@@ -156,3 +156,51 @@ def test_wedgelist_build_roundtrip(tmp_path):
     assert int(e["tomo_num"]) == 2 and len(e["tilt_angle"]) == 41
     assert e["tilt_angle"].min() == -60 and e["tilt_angle"].max() == 60
     assert e["voltage"] == pytest.approx(300) and e["cs"] == pytest.approx(2.7)
+
+
+def test_subtomo_multiref_run_from_disk(tmp_path):
+    from stopgap_py.io.mrc import write_mrc
+    from stopgap_py.io.motl import empty_motl, write_motl, read_motl
+    from stopgap_py.io.params import write_params
+    from stopgap_py.pipeline.subtomo_run import SUBTOMO_BLOCK, STAGES
+    box = 24
+
+    def struct(centers, s=2.5):
+        ax = np.arange(box)
+        X, Y, Z = np.meshgrid(ax, ax, ax, indexing="ij")
+        v = sum(np.exp(-((X - c[0]) ** 2 + (Y - c[1]) ** 2 + (Z - c[2]) ** 2) / (2 * s ** 2))
+                for c in centers)
+        return v.astype(np.float32)
+    for d in ("lists", "ref", "masks", "subtomograms"):
+        (tmp_path / d).mkdir()
+    ref1, ref2 = struct([(12, 12, 12)]), struct([(8, 12, 12), (16, 12, 12)])
+    for c, r in ((1, ref1), (2, ref2)):
+        for h in "AB":
+            write_mrc(str(tmp_path / "ref" / f"ref_class{c}_{h}_1.mrc"), r)
+    ax = np.arange(box) - box // 2
+    X, Y, Z = np.meshgrid(ax, ax, ax, indexing="ij")
+    dd = np.sqrt(X * X + Y * Y + Z * Z)
+    write_mrc(str(tmp_path / "masks" / "mask.mrc"), (dd < 0.42 * box).astype(np.float32))
+    write_mrc(str(tmp_path / "masks" / "ccmask.mrc"), (dd < 0.28 * box).astype(np.float32))
+    m, truth = empty_motl(6), [1, 1, 1, 2, 2, 2]
+    for i in range(6):
+        base = ref1 if truth[i] == 1 else ref2
+        write_mrc(str(tmp_path / "subtomograms" / f"subtomo_{i + 1}.mrc"),
+                  base + np.random.default_rng(i).normal(0, 0.05, base.shape))
+        m["motl_idx"][i] = i + 1; m["subtomo_num"][i] = i + 1
+        m["halfset"][i] = "A" if i % 2 == 0 else "B"; m["class"][i] = 1   # all start class 1
+    write_motl(str(tmp_path / "lists" / "allmotl_1.star"), m)
+    param = str(tmp_path / "param.star")
+    write_params(param, SUBTOMO_BLOCK,
+                 ["subtomo_mode", "motl_name", "ref_name", "mask_name", "ccmask_name",
+                  "subtomo_name", "angincr", "angiter", "phi_angincr", "phi_angiter",
+                  "iteration"] + STAGES,
+                 [{"subtomo_mode": "ali_multiref", "motl_name": "allmotl", "ref_name": "ref",
+                   "mask_name": "mask", "ccmask_name": "ccmask", "subtomo_name": "subtomo",
+                   "angincr": 30, "angiter": 1, "phi_angincr": 30, "phi_angiter": 1,
+                   "iteration": 1, "completed_ali": 0, "completed_avg": 0}])
+    assert main(["subtomo", "run", param, str(tmp_path)]) == 0
+    nm = read_motl(str(tmp_path / "lists" / "allmotl_2.star"))
+    assigned = [int(nm["class"][i]) for i in range(6)]
+    assert sum(a == t for a, t in zip(assigned, truth)) >= 5      # classified by alignment
+    assert (tmp_path / "ref" / "ref_class2_A_2.mrc").exists()     # per-class average written
