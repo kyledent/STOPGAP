@@ -1,0 +1,36 @@
+% M5 FSC oracle — PHASE-RANDOMIZED (mask-corrected) FSC + sg_sphere, inlined from
+% calculate_fsc.m, for BOTH shell-boundary conventions:
+%   stock  pr_idx = find(R >  fourier_cutoff)   (upstream; leaves shell==cutoff corrected
+%                                                but unrandomized -> collapses that shell)
+%   fixed  pr_idx = find(R >= fourier_cutoff)   (patched; boundary matches the overwrite)
+% Deterministic outputs (mask, per-shell randomized-voxel counts, plain FSC) are bit-parity
+% anchors; the rfsc means are RNG-dependent (D-14) and compared statistically.
+% One statement per line. Run:  ./oracle_console.sh rungs/fsc_phaserand.sgcmds dumps/fsc_phaserand
+[X,Y,Z] = ndgrid(1:24,1:24,1:24);
+base = single(exp(-((X-12.5).^2+(Y-12.5).^2+(Z-12.5).^2)/12) + 0.2*sin(X/2).*cos(Y/2));
+refA = base + single(0.08*cos(X).*sin(Z)); refB = base + single(0.08*sin(Y).*cos(Z));
+mask = sg_sphere(24,6,2);
+sphere_hard = sg_sphere(24,6,0);
+sphere_off = sg_sphere([24,24,24],5,1.5,[10,12,14]);
+A = double(refA); B = double(refB); M = double(mask);
+R = ifftshift(sg_distancearray(A,1));
+n_shells = 12; n_rep = 40; cutoff = 5;
+sm = cell(n_shells,1);
+for i=1:n_shells; t = ((R >= (i-1)) & (R < i)); sm{i} = t(:); end
+ab = zeros(1,n_shells); ia = zeros(1,n_shells); ib = zeros(1,n_shells);
+ftA = fftn(A.*M); ftB = fftn(B.*M); AB = ftA.*conj(ftB); IA = ftA.*conj(ftA); IB = ftB.*conj(ftB);
+for i=1:n_shells; ab(i)=sum(AB(sm{i})); ia(i)=sum(IA(sm{i})); ib(i)=sum(IB(sm{i})); end
+fsc = real(ab./sqrt(ia.*ib));
+prs = double(R > cutoff); prf = double(R >= cutoff);
+n_pr_stock = zeros(1,n_shells); n_pr_fixed = zeros(1,n_shells);
+for i=1:n_shells; n_pr_stock(i) = sum(prs(sm{i})); n_pr_fixed(i) = sum(prf(sm{i})); end
+fA = fftn(A); fB = fftn(B); ampA = abs(fA); ampB = abs(fB); phA = exp(1i.*angle(fA)); phB = exp(1i.*angle(fB));
+rstock = zeros(n_rep,n_shells); rfixed = zeros(n_rep,n_shells);
+pr = find(R > cutoff); npr = numel(pr);
+for j=1:n_rep; rA = phA; rA(pr) = phA(pr(randperm(npr))); mA = fftn(real(ifftn(ampA.*rA)).*M); rB = phB; rB(pr) = phB(pr(randperm(npr))); mB = fftn(real(ifftn(ampB.*rB)).*M); AB = mA.*conj(mB); IA = mA.*conj(mA); IB = mB.*conj(mB); for i=1:n_shells; ab(i)=sum(AB(sm{i})); ia(i)=sum(IA(sm{i})); ib(i)=sum(IB(sm{i})); end; rstock(j,:) = real(ab./sqrt(ia.*ib)); end
+pr = find(R >= cutoff); npr = numel(pr);
+for j=1:n_rep; rA = phA; rA(pr) = phA(pr(randperm(npr))); mA = fftn(real(ifftn(ampA.*rA)).*M); rB = phB; rB(pr) = phB(pr(randperm(npr))); mB = fftn(real(ifftn(ampB.*rB)).*M); AB = mA.*conj(mB); IA = mA.*conj(mA); IB = mB.*conj(mB); for i=1:n_shells; ab(i)=sum(AB(sm{i})); ia(i)=sum(IA(sm{i})); ib(i)=sum(IB(sm{i})); end; rfixed(j,:) = real(ab./sqrt(ia.*ib)); end
+mean_rstock = mean(rstock,1); mean_rfixed = mean(rfixed,1);
+corr_stock = mean((repmat(fsc,[n_rep,1])-rstock)./(1-rstock),1); corr_stock(1:cutoff-1) = fsc(1:cutoff-1);
+corr_fixed = mean((repmat(fsc,[n_rep,1])-rfixed)./(1-rfixed),1); corr_fixed(1:cutoff) = fsc(1:cutoff);
+save('fsc_phaserand_oracle.mat','refA','refB','mask','sphere_hard','sphere_off','fsc','cutoff','n_rep','n_pr_stock','n_pr_fixed','mean_rstock','mean_rfixed','corr_stock','corr_fixed','-v7');
