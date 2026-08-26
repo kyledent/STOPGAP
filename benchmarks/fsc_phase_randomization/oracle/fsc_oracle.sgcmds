@@ -1,0 +1,42 @@
+% MCR oracle for the phase-randomised FSC study (STOPGAP sg_toolbox console, R2020b).
+% Reproduces src/func/calculate_fsc.m inline from BUNDLED primitives, for both the
+% shipped boundary (R > cutoff) and the patched one (R >= cutoff), over a cutoff sweep.
+%
+% NOTE: the console evals ONE LINE AT A TIME — every statement below is a single line
+% (nested one-line for-loops are fine). Blank/%-comment lines are stripped by the driver.
+%
+% Run:
+%   export MCRROOT=/path/to/MATLAB_Runtime/v99 SG_TOOLBOX_BIN=/path/to/STOPGAP/exec/lib/sg_toolbox
+%   sed 's|__MAPDIR__|/path/to/half-maps|' fsc_oracle.sgcmds > /tmp/run.sgcmds
+%   ./oracle_console.sh /tmp/run.sgcmds <out_dir>
+%
+% Outputs (in <out_dir>): fsc_oracle_21.mat, fsc_oracle_31.mat, sphere_oracle.mat
+mapdir = '__MAPDIR__/';   % substitute before running -- see the header
+n_shells = 16; n_rep = 20; cuts = 3:8; n_cuts = numel(cuts);
+mask = sg_sphere(32,6,2);
+mask_cos = sg_sphere(32,6,0);
+save('sphere_oracle.mat','mask','mask_cos','-v7');
+A = sg_mrcread([mapdir,'ref_A_21.mrc']); B = sg_mrcread([mapdir,'ref_B_21.mrc']);
+A = double(A); B = double(B);
+R = ifftshift(sg_distancearray(A,1));
+sm = cell(n_shells,1);
+for i=1:n_shells; t = ((R >= (i-1)) & (R < i)); sm{i} = t(:); end
+ab = zeros(1,n_shells); ia = zeros(1,n_shells); ib = zeros(1,n_shells);
+ftA = fftn(A.*mask); ftB = fftn(B.*mask); AB = ftA.*conj(ftB); IA = ftA.*conj(ftA); IB = ftB.*conj(ftB);
+for i=1:n_shells; ab(i)=sum(AB(sm{i})); ia(i)=sum(IA(sm{i})); ib(i)=sum(IB(sm{i})); end
+fsc = real(ab./sqrt(ia.*ib));
+fA = fftn(A); fB = fftn(B); ampA = abs(fA); ampB = abs(fB); phA = exp(1i.*angle(fA)); phB = exp(1i.*angle(fB));
+rstock = zeros(n_cuts,n_rep,n_shells); rfixed = zeros(n_cuts,n_rep,n_shells);
+for c=1:n_cuts; pr = find(R > cuts(c)); npr = numel(pr); for j=1:n_rep; rA = phA; rA(pr) = phA(pr(randperm(npr))); mA = fftn(real(ifftn(ampA.*rA)).*mask); rB = phB; rB(pr) = phB(pr(randperm(npr))); mB = fftn(real(ifftn(ampB.*rB)).*mask); AB = mA.*conj(mB); IA = mA.*conj(mA); IB = mB.*conj(mB); for i=1:n_shells; ab(i)=sum(AB(sm{i})); ia(i)=sum(IA(sm{i})); ib(i)=sum(IB(sm{i})); end; rstock(c,j,:) = real(ab./sqrt(ia.*ib)); end; end
+for c=1:n_cuts; pr = find(R >= cuts(c)); npr = numel(pr); for j=1:n_rep; rA = phA; rA(pr) = phA(pr(randperm(npr))); mA = fftn(real(ifftn(ampA.*rA)).*mask); rB = phB; rB(pr) = phB(pr(randperm(npr))); mB = fftn(real(ifftn(ampB.*rB)).*mask); AB = mA.*conj(mB); IA = mA.*conj(mA); IB = mB.*conj(mB); for i=1:n_shells; ab(i)=sum(AB(sm{i})); ia(i)=sum(IA(sm{i})); ib(i)=sum(IB(sm{i})); end; rfixed(c,j,:) = real(ab./sqrt(ia.*ib)); end; end
+save('fsc_oracle_21.mat','fsc','rstock','rfixed','cuts','n_rep','n_shells','-v7');
+A = sg_mrcread([mapdir,'ref_A_31.mrc']); B = sg_mrcread([mapdir,'ref_B_31.mrc']);
+A = double(A); B = double(B);
+ftA = fftn(A.*mask); ftB = fftn(B.*mask); AB = ftA.*conj(ftB); IA = ftA.*conj(ftA); IB = ftB.*conj(ftB);
+for i=1:n_shells; ab(i)=sum(AB(sm{i})); ia(i)=sum(IA(sm{i})); ib(i)=sum(IB(sm{i})); end
+fsc = real(ab./sqrt(ia.*ib));
+fA = fftn(A); fB = fftn(B); ampA = abs(fA); ampB = abs(fB); phA = exp(1i.*angle(fA)); phB = exp(1i.*angle(fB));
+rstock = zeros(n_cuts,n_rep,n_shells); rfixed = zeros(n_cuts,n_rep,n_shells);
+for c=1:n_cuts; pr = find(R > cuts(c)); npr = numel(pr); for j=1:n_rep; rA = phA; rA(pr) = phA(pr(randperm(npr))); mA = fftn(real(ifftn(ampA.*rA)).*mask); rB = phB; rB(pr) = phB(pr(randperm(npr))); mB = fftn(real(ifftn(ampB.*rB)).*mask); AB = mA.*conj(mB); IA = mA.*conj(mA); IB = mB.*conj(mB); for i=1:n_shells; ab(i)=sum(AB(sm{i})); ia(i)=sum(IA(sm{i})); ib(i)=sum(IB(sm{i})); end; rstock(c,j,:) = real(ab./sqrt(ia.*ib)); end; end
+for c=1:n_cuts; pr = find(R >= cuts(c)); npr = numel(pr); for j=1:n_rep; rA = phA; rA(pr) = phA(pr(randperm(npr))); mA = fftn(real(ifftn(ampA.*rA)).*mask); rB = phB; rB(pr) = phB(pr(randperm(npr))); mB = fftn(real(ifftn(ampB.*rB)).*mask); AB = mA.*conj(mB); IA = mA.*conj(mA); IB = mB.*conj(mB); for i=1:n_shells; ab(i)=sum(AB(sm{i})); ia(i)=sum(IA(sm{i})); ib(i)=sum(IB(sm{i})); end; rfixed(c,j,:) = real(ab./sqrt(ia.*ib)); end; end
+save('fsc_oracle_31.mat','fsc','rstock','rfixed','cuts','n_rep','n_shells','-v7');
