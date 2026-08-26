@@ -158,6 +158,34 @@ def test_wedgelist_build_roundtrip(tmp_path):
     assert e["voltage"] == pytest.approx(300) and e["cs"] == pytest.approx(2.7)
 
 
+def test_vmap_and_tube_ps_runners(tmp_path):
+    from stopgap_py.io.mrc import write_mrc
+    from stopgap_py.io.motl import empty_motl, write_motl
+    box = 16
+    ax = np.arange(box) - box // 2
+    X, Y, Z = np.meshgrid(ax, ax, ax, indexing="ij")
+    d = np.sqrt(X * X + Y * Y + Z * Z)
+    ref = np.exp(-(d ** 2) / (2 * 3.0 ** 2)).astype(np.float32)
+    for sub in ("lists", "ref", "masks", "subtomograms", "spec"):
+        (tmp_path / sub).mkdir()
+    write_mrc(str(tmp_path / "ref" / "ref_1.mrc"), ref)
+    write_mrc(str(tmp_path / "masks" / "mask.mrc"), (d < 0.42 * box).astype(np.float32))
+    m = empty_motl(4)
+    for i in range(4):
+        write_mrc(str(tmp_path / "subtomograms" / f"subtomo_{i + 1}.mrc"),
+                  ref + np.random.default_rng(i).normal(0, 0.1, ref.shape))
+        m["motl_idx"][i] = i + 1; m["subtomo_num"][i] = i + 1
+        m["halfset"][i] = "A" if i % 2 == 0 else "B"; m["class"][i] = 1
+    write_motl(str(tmp_path / "lists" / "allmotl_1.star"), m)
+    assert main(["vmap", "parse", "--motl-name", "allmotl", "--ref-name", "ref", "--mask-name",
+                 "mask", "-o", str(tmp_path / "v.star"), "--run", "--root", str(tmp_path)]) == 0
+    assert (tmp_path / "ref" / "vmap_1.mrc").exists()
+    assert main(["tube_ps", "parse", "--motl-name", "allmotl", "--mask-name", "mask",
+                 "--tube-radius", "4", "-o", str(tmp_path / "t.star"), "--run",
+                 "--root", str(tmp_path)]) == 0
+    assert (tmp_path / "spec" / "tps_1.mrc").exists()
+
+
 def test_fsc_cli_plain_and_phase_random(tmp_path):
     from stopgap_py.io.mrc import write_mrc
     box = 24

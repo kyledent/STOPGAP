@@ -16,6 +16,8 @@ from collections import namedtuple
 from .pipeline.extract_run import EXTRACT_BLOCK, STAGES as EXTRACT_STAGES
 from .pipeline.subtomo_run import SUBTOMO_BLOCK, STAGES as SUBTOMO_STAGES
 from .pipeline.tm_run import TM_BLOCK, STAGES as TM_STAGES
+from .pipeline.tube_ps_run import TPS_BLOCK, STAGES as TPS_STAGES
+from .pipeline.vmap_run import VMAP_BLOCK, STAGES as VMAP_STAGES
 
 Spec = namedtuple("Spec", "flag field type default help")
 
@@ -71,10 +73,33 @@ EXTRACT_PARAMS = [
     Spec("--output-format", "output_format", str, "mrc", "subtomogram format"),
 ]
 
+# Variance map — accumulate a phase-variance map against a reference.
+VMAP_PARAMS = [
+    Spec("--motl-name", "motl_name", str, None, "motivelist root name (in lists/)"),
+    Spec("--ref-name", "ref_name", str, None, "reference root name (in ref/)"),
+    Spec("--mask-name", "mask_name", str, None, "mask (in masks/)"),
+    Spec("--subtomo-name", "subtomo_name", str, "subtomo", "subtomogram root name"),
+    Spec("--vmap-name", "vmap_name", str, "vmap", "output variance-map root name"),
+    Spec("--iteration", "iteration", int, 1, "motl/reference iteration"),
+    Spec("--fthresh", "fthresh", float, 100.0, "Fourier dynamic-range threshold"),
+]
+
+# Tube / helical power spectrum.
+TPS_PARAMS = [
+    Spec("--motl-name", "motl_name", str, None, "motivelist root name (in lists/)"),
+    Spec("--mask-name", "mask_name", str, None, "mask (in masks/)"),
+    Spec("--subtomo-name", "subtomo_name", str, "subtomo", "subtomogram root name"),
+    Spec("--ps-name", "ps_name", str, "tps", "output power-spectrum root name"),
+    Spec("--tube-radius", "tube_radius", float, None, "tube radius (voxels)"),
+    Spec("--iteration", "iteration", int, 1, "motl iteration"),
+]
+
 _TASK = {
     "tm": (TM_PARAMS, TM_BLOCK, TM_STAGES),
     "subtomo": (SUBTOMO_PARAMS, SUBTOMO_BLOCK, SUBTOMO_STAGES),
     "extract": (EXTRACT_PARAMS, EXTRACT_BLOCK, EXTRACT_STAGES),
+    "vmap": (VMAP_PARAMS, VMAP_BLOCK, VMAP_STAGES),
+    "tube_ps": (TPS_PARAMS, TPS_BLOCK, TPS_STAGES),
 }
 
 
@@ -107,7 +132,7 @@ def build_param(task, ns):
     """Namespace → ``(block, fields, rows)`` ready for write_params (completion flags added)."""
     params, block, stages = _TASK[task]
     base = {s.field: getattr(ns, s.field) for s in params}
-    if task in ("tm", "extract"):                  # single-row jobs (no iteration expansion)
+    if task in ("tm", "extract", "vmap", "tube_ps"):   # single-row jobs (no iteration expansion)
         row = dict(base)
         for st in stages:
             row[st] = 0

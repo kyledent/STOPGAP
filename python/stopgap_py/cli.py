@@ -21,7 +21,7 @@ from . import __version__, backend
 from .constants import STAR_BLOCK_TO_SUBPROGRAM
 
 TASKS = ("subtomo", "tm", "extract", "pca", "vmap", "tube_ps")
-RUNNABLE = ("subtomo", "tm", "extract")   # have landed runners; the rest stub until their rung lands
+RUNNABLE = ("subtomo", "tm", "extract", "vmap", "tube_ps")   # landed runners; pca stubs (needs covar matrix)
 
 
 # ── STAR-block dispatch (the MATLAB core's behaviour) ────────────────────────────────────────
@@ -76,6 +76,27 @@ def _default_paths(sub, rootdir):
                                                  f"{row.get('subtomo_name', 'subtomo')}_{num}.mrc")}
         return f
 
+    if sub == "vmap":
+        def f(row):
+            it = row.get("iteration", 1)
+            return {"motl_in": j("lists", f"{row.get('motl_name', 'allmotl')}_{it}.star"),
+                    "ref": j("ref", f"{row.get('ref_name', 'ref')}_{it}.mrc"),
+                    "mask": j("masks", f"{row.get('mask_name', 'mask')}.mrc"),
+                    "subtomo": lambda num: j("subtomograms", f"{row.get('subtomo_name', 'subtomo')}_{num}.mrc"),
+                    "vmap_out": j("ref", f"{row.get('vmap_name', 'vmap')}_{it}.mrc")}
+        return f
+
+    if sub == "tube_ps":
+        def f(row):
+            it = row.get("iteration", 1)
+            pn = row.get("ps_name", "tps")
+            return {"motl_in": j("lists", f"{row.get('motl_name', 'allmotl')}_{it}.star"),
+                    "mask": j("masks", f"{row.get('mask_name', 'mask')}.mrc"),
+                    "subtomo": lambda num: j("subtomograms", f"{row.get('subtomo_name', 'subtomo')}_{num}.mrc"),
+                    "ps_out": j("spec", f"{pn}_{it}.mrc"),
+                    "ps_unfilt_out": j("spec", f"{pn}_unfilt_{it}.mrc")}
+        return f
+
     def f(row):
         it = row.get("iteration", 1)
         rn = row.get("ref_name", "ref")
@@ -109,6 +130,12 @@ def _run_task(task, paramfile, rootdir):
     elif task == "extract":
         from .pipeline.extract_run import run_extract
         ran = run_extract(paramfile, paths)
+    elif task == "vmap":
+        from .pipeline.vmap_run import run_vmap
+        ran = run_vmap(paramfile, paths)
+    elif task == "tube_ps":
+        from .pipeline.tube_ps_run import run_tube_ps
+        ran = run_tube_ps(paramfile, paths)
     else:
         raise NotImplementedError(
             f"'{task} run' has no runner yet — {task} exists as library functions "
