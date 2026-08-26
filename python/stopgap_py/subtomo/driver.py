@@ -125,6 +125,69 @@ def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
             "counts": counts}
 
 
+def align_iteration_multi(allmotl, subtomos, class_refs, mask, ccmask, rfilt, pfilt, bpf,
+                          angincr, angiter, phi_angincr, phi_angiter, boxsize,
+                          reassign=True, cone_search_type="complete", engine="batched", tile=128):
+    """Multi-reference / multi-class alignment iteration → a new motl.
+
+    ``class_refs`` = ``{class_id: {'A': volA, 'B': volB}}``. With ``reassign=True``
+    (**multiref**) each particle is aligned to *every* class reference for its half-set and
+    assigned to the highest-scoring class; with ``reassign=False`` (**multiclass**) it is
+    aligned only to its current class. Sets orientation, FLCF-peak shift, score, and (multiref)
+    the class. The per-particle scorer + subtomo prep are exactly the singleref path's, so a
+    single-class ``class_refs`` reproduces :func:`align_iteration`.
+    """
+    n = len(allmotl["motl_idx"])
+    anglist = calculate_cone_angle_list(angincr, angiter, phi_angincr, phi_angiter,
+                                        cone_search_type)
+    new = {f: np.array(allmotl[f], copy=True) for f in MOTL_FIELDS}
+    scorer = best_orientation_fast_batched if engine == "batched" else best_orientation_fast
+    if engine not in ("batched", "serial"):
+        raise ValueError(f"engine must be 'batched' or 'serial', got {engine!r}")
+    all_classes = sorted(class_refs)
+    kw = {"tile": tile} if engine == "batched" else {}
+
+    for i in range(n):
+        phi0 = float(allmotl["phi"][i]); psi0 = float(allmotl["psi"][i])
+        the0 = float(allmotl["the"][i])
+        cphi, cpsi, cthe = compose_search_eulers(anglist, phi0, psi0, the0)
+        eulers = list(zip(cphi, cpsi, cthe))
+        half = str(allmotl["halfset"][i])
+        cur = int(allmotl["class"][i])
+        cand = all_classes if reassign else [cur if cur in class_refs else all_classes[0]]
+        cs, cs2 = prepare_subtomo(subtomos[int(allmotl["subtomo_num"][i])], pfilt, bpf)
+
+        best = None                                   # (score, class, euler, shift)
+        for c in cand:
+            ref = class_refs[c].get(half, class_refs[c]["A"])
+            eb, sb, shb = scorer(cs, cs2, ref, mask, ccmask, rfilt, bpf, eulers, boxsize, **kw)
+            if best is None or sb > best[0]:
+                best = (sb, c, eb, shb)
+        new["score"][i], new["class"][i] = best[0], best[1]
+        new["phi"][i], new["psi"][i], new["the"][i] = best[2]
+        new["x_shift"][i], new["y_shift"][i], new["z_shift"][i] = best[3]
+
+    backend.free_pool()
+    return new
+
+
+def average_iteration_multi(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere, cube_mask,
+                            lpf_bandpass, fthresh, symmetry="C1", score_thresh=0.0):
+    """Per-class gold-standard averaging → ``{class_id: dict(ref_A, ref_B, fom, fsc, counts)}``.
+
+    Each class's particles are averaged with the validated single-class
+    :func:`average_iteration`; classes do not interact.
+    """
+    n = len(allmotl["motl_idx"])
+    out = {}
+    for c in sorted({int(v) for v in allmotl["class"]}):
+        idx = [i for i in range(n) if int(allmotl["class"][i]) == c]
+        sub = {f: np.asarray(allmotl[f])[idx] for f in MOTL_FIELDS}
+        out[c] = average_iteration(sub, subtomos, mask, pfilt, rfilt, lpf_sphere,
+                                   cube_mask, lpf_bandpass, fthresh, symmetry, score_thresh)
+    return out
+
+
 def global_align_iteration(allmotl, subtomos, ref, mask, ccmask, rfilt, pfilt, bpf,
                            angincr, angiter, phi_angincr, phi_angiter, boxsize,
                            engine="batched", tile=256):
