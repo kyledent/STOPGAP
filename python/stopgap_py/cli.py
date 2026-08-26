@@ -180,23 +180,43 @@ def cmd_mask_sphere(args):
 def cmd_fsc(args):
     import numpy as np
     from .io.mrc import read_mrc
-    from .subtomo.fsc import fsc as fsc_fn
+    from .subtomo.fsc import fsc as fsc_fn, phase_randomized_fsc
     xp = backend.xp
     a = read_mrc(args.refA, xp_out=True)
     b = read_mrc(args.refB, xp_out=True)
     mask = read_mrc(args.mask, xp_out=True) if args.mask else xp.ones(a.shape, dtype=backend.FLOAT)
-    curve = backend.to_numpy(fsc_fn(a, b, mask, symmetry=args.symmetry))
     box = int(a.shape[0])
+
+    def res_at(shell):
+        return f" ≈ {box * args.pixel_size / shell:.1f} Å" if (args.pixel_size and shell) else ""
+
+    if args.phase_random:
+        corr, curve, _mean_rfsc, diag = phase_randomized_fsc(
+            a, b, mask, args.fourier_cutoff, n_repeats=args.n_repeats,
+            symmetry=args.symmetry, boundary=args.boundary)
+        print(f"stopgap fsc (phase-randomised, boundary={args.boundary}, cutoff shell "
+              f"{args.fourier_cutoff}, {args.n_repeats} repeats): {box}³ symmetry={args.symmetry}"
+              + (f" @ {args.pixel_size} Å/px" if args.pixel_size else ""))
+        for thr, key in ((0.5, "sustained_0p5"), (0.143, "sustained_0p143")):
+            sh = diag[key]
+            print(f"  corrected FSC {thr} (sustained crossing): "
+                  + (f"shell {sh}{res_at(sh)}" if sh else "not crossed"))
+        unstable = diag["unstable_shells"]
+        if len(unstable):
+            dmin = float(diag["denom"][args.fourier_cutoff:].min())
+            print(f"  ⚠ mask-leak instability: shells {list(map(int, unstable))} have 1-rFSC<0.15 "
+                  f"(min correction denominator above cutoff = {dmin:.3f}); a softer/appropriate "
+                  f"mask (σ≈2) or a higher cutoff is needed — see STOPGAP/DENOVO/FSC findings.")
+        print("  corrected:", np.round(corr[:min(12, corr.size)], 3))
+        return 0
+
+    curve = backend.to_numpy(fsc_fn(a, b, mask, symmetry=args.symmetry))
     print(f"stopgap fsc: {box}³ symmetry={args.symmetry}"
           + (f" @ {args.pixel_size} Å/px" if args.pixel_size else ""))
     for thr in (0.5, 0.143):
         below = np.where(curve < thr)[0]
-        if below.size:
-            shell = int(below[0])
-            res = (box * args.pixel_size / shell) if (args.pixel_size and shell) else None
-            print(f"  FSC {thr}: shell {shell}" + (f" ≈ {res:.1f} Å" if res else ""))
-        else:
-            print(f"  FSC {thr}: not crossed in range")
+        shell = int(below[0]) if below.size else None
+        print(f"  FSC {thr}: " + (f"shell {shell}{res_at(shell)}" if shell else "not crossed in range"))
     print("  curve:", np.round(curve[:min(12, curve.size)], 3))
     return 0
 
@@ -316,6 +336,12 @@ def build_parser():
     f = sub.add_parser("fsc", help="Fourier shell correlation of two half-maps")
     f.add_argument("refA"); f.add_argument("refB"); f.add_argument("--mask", default=None)
     f.add_argument("--symmetry", default="C1"); f.add_argument("--pixel-size", type=float, default=None)
+    f.add_argument("--phase-random", action="store_true",
+                   help="mask-corrected FSC by phase randomisation (Chen & Henderson)")
+    f.add_argument("--fourier-cutoff", type=int, default=5, help="randomisation cutoff shell (Fourier px)")
+    f.add_argument("--n-repeats", type=int, default=5, help="phase-randomisation repeats")
+    f.add_argument("--boundary", choices=("fixed", "stock"), default="fixed",
+                   help="'fixed' = patched >= boundary; 'stock' reproduces the upstream cutoff-shell bug")
     f.set_defaults(func=cmd_fsc)
 
     # motl info

@@ -158,6 +158,25 @@ def test_wedgelist_build_roundtrip(tmp_path):
     assert e["voltage"] == pytest.approx(300) and e["cs"] == pytest.approx(2.7)
 
 
+def test_fsc_cli_plain_and_phase_random(tmp_path):
+    from stopgap_py.io.mrc import write_mrc
+    box = 24
+    ax = np.arange(box) - box // 2
+    X, Y, Z = np.meshgrid(ax, ax, ax, indexing="ij")
+    d = np.sqrt(X * X + Y * Y + Z * Z)
+    struct = np.exp(-(d ** 2) / (2 * 4.0 ** 2)).astype(np.float32)
+    rng = np.random.default_rng(0)
+    write_mrc(str(tmp_path / "a.mrc"), (struct + rng.normal(0, 0.1, struct.shape)).astype(np.float32))
+    write_mrc(str(tmp_path / "b.mrc"), (struct + rng.normal(0, 0.1, struct.shape)).astype(np.float32))
+    write_mrc(str(tmp_path / "m.mrc"), (d < 0.42 * box).astype(np.float32))
+    A, B, M = (str(tmp_path / n) for n in ("a.mrc", "b.mrc", "m.mrc"))
+    assert main(["fsc", A, B, "--mask", M]) == 0                                     # plain
+    assert main(["fsc", A, B, "--mask", M, "--phase-random", "--fourier-cutoff", "4",
+                 "--n-repeats", "3"]) == 0                                            # fixed boundary
+    assert main(["fsc", A, B, "--mask", M, "--phase-random", "--fourier-cutoff", "4",
+                 "--boundary", "stock", "--n-repeats", "3"]) == 0                     # stock boundary
+
+
 def test_subtomo_multiref_run_from_disk(tmp_path):
     from stopgap_py.io.mrc import write_mrc
     from stopgap_py.io.motl import empty_motl, write_motl, read_motl

@@ -131,7 +131,10 @@ def phase_randomized_fsc(ref_a, ref_b, mask, fourier_cutoff, n_repeats=20,
     mean_rfsc = rfsc.mean(axis=0)
 
     curve = fsc(a, b, mask, symmetry="C1")      # already symmetrised above
-    corr = np.mean((curve[None, :] - rfsc) / (1.0 - rfsc), axis=0)
+    # protected shells below the cutoff have rfsc≈1, so 1-rfsc≈0 there; those entries are NaN
+    # but are overwritten by the cutoff protection below — suppress the harmless divide warning
+    with np.errstate(invalid="ignore", divide="ignore"):
+        corr = np.mean((curve[None, :] - rfsc) / (1.0 - rfsc), axis=0)
     cutoff_shell = min(fourier_cutoff if boundary == "fixed" else fourier_cutoff - 1,
                        n_shells)
     corr[:cutoff_shell] = curve[:cutoff_shell]
