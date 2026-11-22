@@ -103,8 +103,14 @@ def frame_from_csv(path, keys, p_noframe):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--star", required=True, help="RELION run_data.star (refined) or particles.star")
-    ap.add_argument("--tomograms", required=True, help="tomograms.star (rlnTomoSize*)")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--star", help="RELION run_data.star (refined) or particles.star")
+    src.add_argument("--emc", metavar="CYCLE.GEOMETRY",
+                     help="emClarity poses instead, e.g. cycle004.Avg_geometry of --mat: positions are "
+                     "already in the snapshot's frame and halves come from its column 7")
+    ap.add_argument("--tomograms", help="tomograms.star (rlnTomoSize*), with --star")
+    ap.add_argument("--pixel-size", type=float, default=None,
+                    help="tilt-series pixel size, Å (default: the STAR's data_optics; required with --emc)")
     ap.add_argument("--mat", required=True, help="the emClarity snapshot the RELION set came from")
     ap.add_argument("--tomo-dir", default=None, help="dir of the snapshot's bin-1 reconstructions")
     ap.add_argument("--tomo-pattern", default="{tomo}_bin1.rec")
@@ -136,14 +142,30 @@ def main():
     from stopgap_py.io import emclarity as emc
     from stopgap_py.io import relion as rl
 
-    parts, optics = rl.read_particles(a.star)
-    px = float(optics["rlnTomoTiltSeriesPixelSize"][0])
-    sizes = rl.read_tomogram_sizes(a.tomograms)
-    recon = emc.read_recon_geometry(a.mat)
-    keys = rl.particle_names(parts)
-    motl, tnums = rl.particles_to_motl(parts, px, sizes)
-    motl_T, _ = rl.particles_to_motl(parts, px, sizes, transpose=True)
-    tomos = parts["rlnTomoName"]
+    if a.star:
+        if not a.tomograms:
+            ap.error("--star needs --tomograms")
+        parts, optics = rl.read_particles(a.star)
+        px = a.pixel_size or float(optics["rlnTomoTiltSeriesPixelSize"][0])
+        sizes = rl.read_tomogram_sizes(a.tomograms)
+        recon = emc.read_recon_geometry(a.mat)
+        keys = rl.particle_names(parts)
+        motl, tnums = rl.particles_to_motl(parts, px, sizes)
+        motl_T, _ = rl.particles_to_motl(parts, px, sizes, transpose=True)
+        tomos = parts["rlnTomoName"]
+        source = os.path.basename(a.star)
+    else:
+        if not a.pixel_size:
+            ap.error("--emc needs --pixel-size")
+        px = a.pixel_size
+        cycle, _, gname = a.emc.partition(".")
+        geom = emc.read_subtomometa(a.mat, cycle=cycle, geometry=gname or "Avg_geometry")
+        motl, tnums = emc.geometry_to_motl(geom)
+        motl_T, _ = emc.geometry_to_motl(geom, transpose=True)
+        rows = [(t, r) for t in sorted(geom) for r in geom[t]]   # geometry_to_motl's order
+        tomos = [t for t, _ in rows]
+        keys = [(t, int(r[3])) for t, r in rows]
+        source = f"{os.path.basename(a.mat)}:{a.emc}"
     n = len(tomos)
     if a.n:
         keep, seen = [], {}
@@ -157,11 +179,14 @@ def main():
     # emClarity sub-region frame, bin-1 px, 1-based, no frame constant
     p0 = np.empty((n, 3))
     for i, t in enumerate(tomos):
-        size = np.asarray(sizes[t]); rsize, shift = recon[t]
         orig = np.array([motl["orig_x"][i], motl["orig_y"][i], motl["orig_z"][i]])
-        p0[i] = orig - size / 2.0 + np.floor(rsize / 2.0) - shift
+        if a.star:
+            size = np.asarray(sizes[t]); rsize, shift = recon[t]
+            p0[i] = orig - size / 2.0 + np.floor(rsize / 2.0) - shift
+        else:
+            p0[i] = orig                                   # columns 11-13 as stored
     frame = {t: np.zeros(3) for t in set(tomos)}
-    say(f"# STOPGAP-python average of `{os.path.basename(a.star)}` ({n} particles, {len(set(tomos))} tomograms)")
+    say(f"# STOPGAP-python average of `{source}` ({n} particles, {len(set(tomos))} tomograms)")
     say("")
     say(f"- pixel size {px} Å; extraction bin {a.bin}, box {a.box} → {px * a.bin:.3f} Å/px; symmetry {a.symmetry}")
     if a.frame_csv:

@@ -61,3 +61,20 @@ def test_streamed_float16_storage(tmp_path):
     b16 = extract_streamed(str(p), c, 12, window=12, log=None, out_dtype=np.float16)
     for x, y in zip(b32, b16):
         assert y.dtype == np.float16 and np.allclose(x, y.astype(np.float32), atol=4e-3)
+
+
+@pytest.mark.parametrize("mode_dtype", [np.float32, np.float16])
+def test_streamed_reads_past_extended_header_and_any_dtype(tmp_path, mode_dtype):
+    rng = np.random.default_rng(5)
+    vol = rng.standard_normal((30, 28, 26)).astype(mode_dtype)
+    p = tmp_path / "x.mrc"
+    with mrcfile.new(str(p)) as m:
+        m.set_data(vol)
+        m.set_extended_header(np.zeros(37, dtype=[("v", "i4")]))   # 148 bytes before the data
+    with mrcfile.open(str(p), permissive=True) as m:
+        assert int(m.header.nsymbt) == 148
+    xyz = np.transpose(vol.astype(np.float32), (2, 1, 0))
+    c = np.array([[13, 14, 15], [2, 27, 29]])
+    for ci, b in zip(c, extract_streamed(str(p), c, 10, window=10, chunk=3, log=None)):
+        ref = backend.to_numpy(extract_subtomo(xyz, ci.astype(float), 10))
+        assert np.allclose(b, ref, atol=1e-5)

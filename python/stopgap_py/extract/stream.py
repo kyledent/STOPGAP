@@ -17,11 +17,23 @@ Fourier cropping ``n_in -> n_out`` keeps that index's position (``n_in//2 -> n_o
 """
 from __future__ import annotations
 
+import os
 import time
 
 import numpy as np
 
 from .. import backend
+
+
+def _pread_into(fd, arr, pos):
+    """Fill ``arr`` from file offset ``pos`` (looping over short reads)."""
+    mv = memoryview(arr).cast("B")
+    done = 0
+    while done < len(mv):
+        n = os.preadv(fd, [mv[done:]], pos + done)
+        if n <= 0:
+            raise EOFError(f"short read at offset {pos + done}")
+        done += n
 
 
 def fourier_crop(vol, n_out):
@@ -52,9 +64,16 @@ def extract_streamed(path, centres, box_in, box_out=None, window=None, chunk=16,
     window = max(int(window or box_in + 128), box_in)
     centres = np.asarray(centres, dtype=np.int64).reshape(-1, 3)
     half = box_in // 2
-    with mrcfile.mmap(path, mode="r", permissive=True) as m:
-        data = m.data                                        # (nz, ny, nx)
-        nz, ny, nx = data.shape
+    with mrcfile.mmap(path, mode="r", permissive=True) as m:  # header only: shape, dtype, offset
+        nz, ny, nx = m.data.shape
+        dtype = m.data.dtype
+        offset = 1024 + int(m.header.nsymbt)
+    plane_bytes = ny * nx * dtype.itemsize
+    # Planes are read with plain sequential reads, not through the memory map: mapped pages count
+    # as the process's resident memory (a 100 GB tomogram walked through a map reports ~100 GB), and
+    # POSIX_FADV_DONTNEED hands each block's page cache back, which matters on a shared host.
+    fd = os.open(path, os.O_RDONLY)
+    try:
         buf = np.empty((window, ny, nx), dtype=np.float32)
         have_lo, have_hi = 0, 0                              # planes [lo, hi) are in the buffer
         order = np.argsort(centres[:, 2], kind="stable")
@@ -73,7 +92,12 @@ def extract_streamed(path, centres, box_in, box_out=None, window=None, chunk=16,
                 z = have_hi
                 while z < target:
                     z1 = min(target, z + chunk)
-                    block = np.asarray(data[z:z1], dtype=np.float32)
+                    raw = np.empty((z1 - z, ny, nx), dtype=dtype)
+                    _pread_into(fd, raw, offset + z * plane_bytes)
+                    block = raw.astype(np.float32, copy=False)
+                    if hasattr(os, "posix_fadvise"):
+                        os.posix_fadvise(fd, offset + z * plane_bytes, (z1 - z) * plane_bytes,
+                                         os.POSIX_FADV_DONTNEED)
                     slots = np.arange(z, z1) % window
                     buf[slots] = block
                     nread += z1 - z
@@ -98,4 +122,6 @@ def extract_streamed(path, centres, box_in, box_out=None, window=None, chunk=16,
             dt = time.perf_counter() - t0
             log(f"    {len(order)} boxes in {dt:.0f} s, {nread} planes read "
                 f"({nread * ny * nx * 4 / 1e9:.1f} GB, {nread * ny * nx * 4 / 1e9 / max(dt, 1e-9):.2f} GB/s)")
+    finally:
+        os.close(fd)
     return out
