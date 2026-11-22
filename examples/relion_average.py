@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Part of STOPGAP-python, a derivative work of STOPGAP (W. Wan, wan-lab-vanderbilt).
+"""Q-5 end-to-end: average RELION-refined poses with STOPGAP-python and compare to RELION's map.
+
+The particles of a RELION 5 refinement whose input was converted from an emClarity snapshot are
+read with ``stopgap_py.io.relion`` (pose → STOPGAP Euler via ``matrix2euler(A)``), placed in the
+snapshot's own reconstructions (emClarity's sub-region frame, ``p = offset + floor(size/2) + 1 −
+shift``, plus a per-tomogram frame constant), cut from the bin-1 tomograms by the streaming
+extractor, Fourier-cropped to ``--bin``, and averaged by STOPGAP-python's gold-standard averaging
+with RELION's own half-sets. The half maps are scored as the RELION run was scored: the FSC inside
+a soft sphere (radius ``--mask-radius`` Å, raised-cosine edge ``--edge`` Å outward), first 0.143
+crossing; plus the phase-randomised masked FSC; plus the correlation with RELION's map.
+
+Extraction happens ONCE at integer centres; every variant is a pose or Fourier-shift change on the
+same boxes, so the controls cost an average each, not a pass over the tomograms:
+  main     — the convention under test (``A``), frame constant applied
+  T        — ``Aᵀ`` (negative control for the rotation convention)
+  noframe  — frame constant removed
+  x±1/z±1  — 1 px (bin 1) shifted controls: a frame error of a pixel must show as a loss
+
+    STOPGAP_BACKEND=cupy python examples/relion_average.py --star run_data.star \
+        --tomograms tomograms.star --mat snapshot.mat --tomo-dir <cache> \
+        --frame-csv poses_emclarity_framefix.csv --relion-halves h1.mrc,h2.mrc --out <dir>
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import os
+import time
+
+import numpy as np
+
+VARIANTS = {
+    "main": ((0, 0, 0), False), "T": ((0, 0, 0), True), "noframe": (None, False),
+    "x+1": ((1, 0, 0), False), "x-1": ((-1, 0, 0), False),
+    "z+1": ((0, 0, 1), False), "z-1": ((0, 0, -1), False),
+}
+
+
+def soft_sphere(n, radius_px, edge_px):
+    c = n // 2
+    x, y, z = np.indices((n, n, n)) - c
+    r = np.sqrt(x * x + y * y + z * z)
+    m = np.clip((radius_px + edge_px - r) / edge_px, 0, 1)
+    return (0.5 - 0.5 * np.cos(np.pi * m)).astype(np.float32)
+
+
+def shell_fsc(a, b):
+    """FSC per integer shell (rint radius of the centred transform), shells 0..n//2."""
+    n = a.shape[0]
+    fa, fb = np.fft.fftshift(np.fft.fftn(a)), np.fft.fftshift(np.fft.fftn(b))
+    x, y, z = np.indices(a.shape) - n // 2
+    sh = np.rint(np.sqrt(x * x + y * y + z * z)).astype(int).ravel()
+    num = np.bincount(sh, (fa * np.conj(fb)).real.ravel())
+    da = np.bincount(sh, (np.abs(fa) ** 2).ravel())
+    db = np.bincount(sh, (np.abs(fb) ** 2).ravel())
+    f = num / np.sqrt(np.maximum(da * db, 1e-30))
+    return f[: n // 2 + 1]
+
+
+def first_below(f, thr, n, px):
+    for k in range(1, len(f)):
+        if f[k] < thr:
+            return n * px / k
+    return 2 * px
+
+
+def cc(a, b, m):
+    a = (a - (a * m).sum() / m.sum()) * m
+    b = (b - (b * m).sum() / m.sum()) * m
+    return float((a * b).sum() / math.sqrt((a * a).sum() * (b * b).sum()))
+
+
+def frame_from_csv(path, keys, p_noframe):
+    """Per-tomogram constant (their emClarity-frame position − ours without a frame) + its spread."""
+    theirs = {}
+    with open(path) as fh:
+        for row in csv.DictReader(fh):
+            theirs[(row["tomogram"], int(row["col4_id"]))] = np.array(
+                [float(row["col11_x"]), float(row["col12_y"]), float(row["col13_z"])])
+    diffs = {}
+    for k, p in zip(keys, p_noframe):
+        if (k[0], int(k[1])) in theirs:
+            diffs.setdefault(k[0], []).append(theirs[(k[0], int(k[1]))] - p)
+    out, spread = {}, {}
+    for t, d in diffs.items():
+        d = np.array(d)
+        out[t] = np.median(d, axis=0)
+        spread[t] = float(np.abs(d - out[t]).max())
+    return out, spread
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--star", required=True, help="RELION run_data.star (refined) or particles.star")
+    ap.add_argument("--tomograms", required=True, help="tomograms.star (rlnTomoSize*)")
+    ap.add_argument("--mat", required=True, help="the emClarity snapshot the RELION set came from")
+    ap.add_argument("--tomo-dir", default=None, help="dir of the snapshot's bin-1 reconstructions")
+    ap.add_argument("--tomo-pattern", default="{tomo}_bin1.rec")
+    ap.add_argument("--bin", type=int, default=2)
+    ap.add_argument("--box", type=int, default=128, help="output box (at --bin)")
+    ap.add_argument("--frame-csv", default=None, help="poses already on emClarity's frame (constant only)")
+    ap.add_argument("--frame-json", default=None, help="{tomogram: [dx, dy, dz]} bin-1 px")
+    ap.add_argument("--variants", default=",".join(VARIANTS))
+    ap.add_argument("--symmetry", default="C6")
+    ap.add_argument("--mask-radius", type=float, default=110.0, help="Å")
+    ap.add_argument("--edge", type=float, default=20.0, help="Å")
+    ap.add_argument("--relion-halves", default=None, help="h1.mrc,h2.mrc of the RELION run (same grid)")
+    ap.add_argument("--n", type=int, default=0, help="cap particles per tomogram (tests)")
+    ap.add_argument("--plan-only", action="store_true", help="mapping + frame report, no extraction")
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    rep = []
+
+    def say(s=""):
+        print(s, flush=True)
+        rep.append(s)
+
+    from stopgap_py.io import emclarity as emc
+    from stopgap_py.io import relion as rl
+
+    parts, optics = rl.read_particles(a.star)
+    px = float(optics["rlnTomoTiltSeriesPixelSize"][0])
+    sizes = rl.read_tomogram_sizes(a.tomograms)
+    recon = emc.read_recon_geometry(a.mat)
+    keys = rl.particle_names(parts)
+    motl, tnums = rl.particles_to_motl(parts, px, sizes)
+    motl_T, _ = rl.particles_to_motl(parts, px, sizes, transpose=True)
+    tomos = parts["rlnTomoName"]
+    n = len(tomos)
+    if a.n:
+        keep, seen = [], {}
+        for i, t in enumerate(tomos):
+            seen[t] = seen.get(t, 0) + 1
+            if seen[t] <= a.n:
+                keep.append(i)
+    else:
+        keep = list(range(n))
+
+    # emClarity sub-region frame, bin-1 px, 1-based, no frame constant
+    p0 = np.empty((n, 3))
+    for i, t in enumerate(tomos):
+        size = np.asarray(sizes[t]); rsize, shift = recon[t]
+        orig = np.array([motl["orig_x"][i], motl["orig_y"][i], motl["orig_z"][i]])
+        p0[i] = orig - size / 2.0 + np.floor(rsize / 2.0) - shift
+    frame = {t: np.zeros(3) for t in set(tomos)}
+    say(f"# STOPGAP-python average of `{os.path.basename(a.star)}` ({n} particles, {len(set(tomos))} tomograms)")
+    say("")
+    say(f"- pixel size {px} Å; extraction bin {a.bin}, box {a.box} → {px * a.bin:.3f} Å/px; symmetry {a.symmetry}")
+    if a.frame_csv:
+        frame, spread = frame_from_csv(a.frame_csv, keys, p0)
+        say(f"- frame constant from `{os.path.basename(a.frame_csv)}` (theirs − ours, bin-1 px; max deviation within tomogram):")
+        for t in sorted(frame):
+            say(f"  - {t}: {np.round(frame[t], 4).tolist()} (± {spread[t]:.2e})")
+    if a.frame_json:
+        with open(a.frame_json) as fh:
+            frame = {t: np.asarray(v, float) for t, v in json.load(fh).items()}
+        say(f"- frame constant from `{a.frame_json}`: {{{', '.join(f'{t}: {np.round(v, 3).tolist()}' for t, v in sorted(frame.items()))}}}")
+    if a.plan_only:
+        open(os.path.join(a.out, "report.md"), "w").write("\n".join(rep) + "\n")
+        return
+
+    from stopgap_py import backend
+    from stopgap_py.extract.stream import extract_streamed
+    from stopgap_py.filters.wedge import generate_wedge_slices
+    from stopgap_py.io.mrc import read_mrc, write_mrc
+    from stopgap_py.subtomo.driver import average_iteration
+    from stopgap_py.subtomo.fsc import phase_randomized_fsc
+    xp, tn = backend.xp, backend.to_numpy
+    say(f"- backend: {backend.info()}")
+
+    p = np.array([p0[i] + frame[t] for i, t in enumerate(tomos)])
+    centre = np.floor(p).astype(np.int64)
+    resid = p - centre                                     # bin-1 px, in [0, 1)
+    box_in = a.box * a.bin
+
+    tilts = emc.read_tilt_angles(a.mat)
+    tl = tilts[sorted(tilts)[0]]
+    B = a.box
+    ones = xp.ones((B,) * 3, dtype=backend.FLOAT)
+    rfilt = generate_wedge_slices(B, list(tl), shift=False)["bin_wedge"]
+    ax = xp.arange(B, dtype=backend.FLOAT) - B // 2
+    X, Y, Z = xp.meshgrid(ax, ax, ax, indexing="ij")
+    d = xp.sqrt(X * X + Y * Y + Z * Z)
+    cube = (0.5 * (1 + xp.cos(np.pi * xp.clip(d / (B // 2), 0, 1)))).astype(backend.FLOAT)
+    apix = px * a.bin
+    mask_np = soft_sphere(B, a.mask_radius / apix, a.edge / apix)
+    mask = xp.asarray(mask_np)
+
+    def score(mv, subs_):
+        avg = average_iteration(mv, subs_, mask, ones, rfilt, ones, cube, ones,
+                                fthresh=1000.0, symmetry=a.symmetry)
+        hA, hB = tn(avg["ref_A"]), tn(avg["ref_B"])
+        f = shell_fsc(hA * mask_np, hB * mask_np)
+        k8 = next((k for k in range(1, len(f)) if f[k] < 0.8), 5)
+        try:
+            prc = np.asarray(tn(phase_randomized_fsc(avg["ref_A"], avg["ref_B"], mask, max(k8, 5),
+                                                     n_repeats=5)[0]))
+            pr143 = f"{first_below(prc, 0.143, B, apix):.1f} Å"
+        except Exception as e:                            # keep the table even if this fails
+            pr143 = f"n/a ({type(e).__name__}: {e})"
+        return avg, hA, hB, f, pr143
+
+    # pre-flight: the whole averaging + scoring path on 4 synthetic boxes, before any tomogram I/O
+    rng = np.random.default_rng(0)
+    fake = {k + 1: rng.standard_normal((B,) * 3).astype(np.float32) for k in range(4)}
+    mv = {f: np.asarray(motl[f])[:4] for f in motl}
+    mv["subtomo_num"] = np.arange(1, 5, dtype=float)
+    mv["halfset"] = np.array(["A", "B", "A", "B"], dtype=object)
+    _, _, _, _, pr = score(mv, fake)
+    say(f"- pre-flight on synthetic boxes OK (phase-randomised FSC: {pr})")
+    del fake
+    backend.free_pool()
+
+    subs, t0 = {}, time.perf_counter()
+    for t in sorted(set(tomos)):
+        idx = [i for i in keep if tomos[i] == t]
+        path = os.path.join(a.tomo_dir, a.tomo_pattern.format(tomo=t))
+        say(f"- extracting {len(idx)} boxes {box_in}³ → {a.box}³ from `{os.path.basename(path)}`")
+        boxes = extract_streamed(path, centre[idx], box_in, a.box, log=print)
+        for i, b in zip(idx, boxes):
+            subs[i + 1] = b
+        backend.free_pool()
+    say(f"- extraction {time.perf_counter() - t0:.0f} s")
+
+    rel = None
+    if a.relion_halves:
+        h1, h2 = (read_mrc(f) for f in a.relion_halves.split(","))
+        rel = (tn(h1), tn(h2))
+        f_rel = shell_fsc(rel[0] * mask_np, rel[1] * mask_np)
+        say(f"- RELION halves, this FSC: 0.143 at {first_below(f_rel, 0.143, B, apix):.1f} Å, "
+            f"0.5 at {first_below(f_rel, 0.5, B, apix):.1f} Å")
+    say("")
+    say("| variant | N (A/B) | FSC 0.5 | FSC 0.143 | phase-rand. 0.143 | CC vs RELION (mask) | cross-FSC 0.5 vs RELION | s |")
+    say("|---|---|---|---|---|---|---|---|")
+    results = {}
+    for v in a.variants.split(","):
+        delta, transpose = VARIANTS[v]
+        src = motl_T if transpose else motl
+        mv = {f: np.asarray(src[f])[keep] for f in src}
+        dd = np.array([-frame[tomos[i]] if delta is None else np.asarray(delta, float) for i in keep])
+        sh = (resid[keep] + dd) / a.bin
+        mv["x_shift"], mv["y_shift"], mv["z_shift"] = sh[:, 0], sh[:, 1], sh[:, 2]
+        mv["subtomo_num"] = np.array([i + 1 for i in keep], dtype=float)
+        t1 = time.perf_counter()
+        try:
+            avg, hA, hB, f, pr143 = score(mv, subs)
+        except Exception as e:
+            say(f"| {v} | FAILED: {type(e).__name__}: {e} |")
+            continue
+        write_mrc(os.path.join(a.out, f"avg_{v}_half1.mrc"), avg["ref_A"])
+        write_mrc(os.path.join(a.out, f"avg_{v}_half2.mrc"), avg["ref_B"])
+        line = (f"| {v} | {avg['counts']['A']}/{avg['counts']['B']} | {first_below(f, 0.5, B, apix):.1f} Å "
+                f"| {first_below(f, 0.143, B, apix):.1f} Å | {pr143} ")
+        if rel is not None:
+            mine, theirs = hA + hB, rel[0] + rel[1]
+            xf = shell_fsc(mine * mask_np, theirs * mask_np)
+            line += f"| {cc(mine, theirs, mask_np):+.3f} | {first_below(xf, 0.5, B, apix):.1f} Å "
+        else:
+            line += "| – | – "
+        line += f"| {time.perf_counter() - t1:.0f} |"
+        say(line)
+        results[v] = {"fsc": f.tolist(), "counts": avg["counts"]}
+        backend.free_pool()
+    with open(os.path.join(a.out, "fsc.json"), "w") as fh:
+        json.dump({"apix": apix, "box": B, "variants": results}, fh)
+    open(os.path.join(a.out, "report.md"), "w").write("\n".join(rep) + "\n")
+
+
+if __name__ == "__main__":
+    main()

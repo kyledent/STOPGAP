@@ -108,6 +108,22 @@ def read_tilt_angles(path, tilt_col=3):
     return out
 
 
+def read_recon_geometry(path):
+    """``subTomoMeta.reconGeometry`` → ``{tomogram: (size (3,), shift (3,))}`` in unbinned px.
+
+    A particle's position (columns 11–13, 1-based, in the reconstructed sub-region) relative to
+    the tilt axis is ``p − (floor(size/2) + 1) + shift``.
+    """
+    import scipy.io as sio
+    mat = sio.loadmat(path, struct_as_record=False, squeeze_me=True)
+    rg = _field(mat["subTomoMeta"], "reconGeometry")
+    out = {}
+    for t in _fieldnames(rg):
+        a = np.asarray(_field(rg, t), dtype=np.float64)
+        out[str(t)] = (a[0].copy(), a[1].copy())
+    return out
+
+
 def rotation_matrix(row):
     """The 3x3 rotation for one 26-col row, from columns 17:25 read COLUMN-MAJOR (Fortran order)."""
     return np.asarray(row[ROTATION], dtype=np.float64).reshape(3, 3, order="F")
