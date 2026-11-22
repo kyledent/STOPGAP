@@ -69,17 +69,38 @@ def kmeans_cluster(eigenval, n_classes, seed=0, replicates=5):
     X = backend.to_numpy(eigenval).astype(np.float64)
     try:
         from sklearn.cluster import KMeans
-        km = KMeans(n_clusters=n_classes, n_init=replicates, random_state=seed).fit(X)
-        return km.labels_ + 1                             # 1-based like MATLAB
-    except Exception:
-        rng = np.random.default_rng(seed)
-        cent = X[rng.choice(len(X), n_classes, replace=False)]
-        for _ in range(100):
-            d = ((X[:, None, :] - cent[None]) ** 2).sum(-1)
-            lab = d.argmin(1)
+    except ImportError:
+        return lloyd_kmeans(X, n_classes, seed=seed, replicates=replicates) + 1
+    km = KMeans(n_clusters=n_classes, n_init=replicates, random_state=seed).fit(X)
+    return km.labels_ + 1                                 # 1-based like MATLAB
+
+
+def lloyd_kmeans(X, n_classes, seed=0, replicates=5, max_iter=100):
+    """numpy k-means: ``replicates`` k-means++-seeded Lloyd runs, lowest inertia kept → 0-based labels.
+
+    The fallback when scikit-learn is not installed. MATLAB's
+    ``kmeans(..., 'replicates', 5)`` likewise keeps the best of several starts; a single random
+    start can put two seeds in one cluster and stop in that local minimum.
+    """
+    X = np.asarray(X, dtype=np.float64)
+    rng = np.random.default_rng(seed)
+    best_lab, best_inertia = None, np.inf
+    for _ in range(max(1, int(replicates))):
+        cent = [X[rng.integers(len(X))]]                  # k-means++ seeding
+        for _k in range(1, n_classes):
+            d2 = np.min(((X[:, None, :] - np.array(cent)[None]) ** 2).sum(-1), axis=1)
+            p = d2 / d2.sum() if d2.sum() > 0 else None
+            cent.append(X[rng.choice(len(X), p=p)])
+        cent = np.array(cent)
+        for _it in range(max_iter):
+            lab = ((X[:, None, :] - cent[None]) ** 2).sum(-1).argmin(1)
             new = np.array([X[lab == k].mean(0) if np.any(lab == k) else cent[k]
                             for k in range(n_classes)])
             if np.allclose(new, cent):
                 break
             cent = new
-        return lab + 1
+        lab = ((X[:, None, :] - cent[None]) ** 2).sum(-1).argmin(1)
+        inertia = float(((X - cent[lab]) ** 2).sum())
+        if inertia < best_inertia:
+            best_lab, best_inertia = lab, inertia
+    return best_lab
