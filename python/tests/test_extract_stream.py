@@ -78,3 +78,23 @@ def test_streamed_reads_past_extended_header_and_any_dtype(tmp_path, mode_dtype)
     for ci, b in zip(c, extract_streamed(str(p), c, 10, window=10, chunk=3, log=None)):
         ref = backend.to_numpy(extract_subtomo(xyz, ci.astype(float), 10))
         assert np.allclose(b, ref, atol=1e-5)
+
+
+def test_streamed_copies_only_the_box(tmp_path):
+    """Per-box memory must not scale with the plane size (the full-plane copy regression)."""
+    import tracemalloc
+    p, _ = _tomo(tmp_path, (48, 512, 512))                    # 1 MB planes
+    c = np.array([[256, 256, z] for z in range(9, 40, 3)])
+    tracemalloc.start()
+    extract_streamed(str(p), c, 16, window=16, chunk=1, log=None)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    ring = 16 * 512 * 512 * 4                                 # the plane buffer itself
+    assert peak < ring + 6 * 2**20, peak - ring               # a full-plane copy adds 16 MB per box
+
+
+def test_ring_region_wraps():
+    from stopgap_py.extract.stream import _ring_region
+    buf = np.arange(8 * 3 * 3, dtype=np.float32).reshape(8, 3, 3)
+    got = _ring_region(buf, 6, 10, 1, 3, 0, 2)                # planes 6,7 then slots 0,1
+    assert np.array_equal(got, buf[[6, 7, 0, 1], 1:3, 0:2])

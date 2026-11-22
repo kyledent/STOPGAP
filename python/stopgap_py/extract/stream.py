@@ -36,6 +36,25 @@ def _pread_into(fd, arr, pos):
         done += n
 
 
+def _ring_region(buf, z0, z1, y0, y1, x0, x1):
+    """Planes ``z0..z1-1`` (stored at slot ``z % window``) cropped to ``[y0:y1, x0:x1]``.
+
+    Only the box is copied. (Indexing the planes first — ``buf[idx][:, y, x]`` — copies every
+    full plane before cropping: 17 GB per 256-plane box of a 4096² tomogram.)
+    """
+    w = buf.shape[0]
+    s0, n = z0 % w, z1 - z0
+    if s0 + n <= w:
+        return buf[s0:s0 + n, y0:y1, x0:x1].copy()
+    k = w - s0
+    return np.concatenate([buf[s0:w, y0:y1, x0:x1], buf[0:n - k, y0:y1, x0:x1]], axis=0)
+
+
+def _rates(nbytes, t_io, t_all, nbox):
+    return (f"read {nbytes / 1e9 / max(t_io, 1e-9):.2f} GB/s over {t_io:.0f} s of I/O, "
+            f"{(t_all - t_io) / max(nbox, 1):.3f} s/box otherwise")
+
+
 def fourier_crop(vol, n_out):
     """Fourier-crop a cubic volume (xyz) to ``n_out`` on the device → host float32."""
     xp = backend.xp
@@ -78,7 +97,7 @@ def extract_streamed(path, centres, box_in, box_out=None, window=None, chunk=16,
         have_lo, have_hi = 0, 0                              # planes [lo, hi) are in the buffer
         order = np.argsort(centres[:, 2], kind="stable")
         out = [None] * len(centres)
-        t0, nread = time.perf_counter(), 0
+        t0, nread, t_io = time.perf_counter(), 0, 0.0
         for done, i in enumerate(order):
             c0 = centres[i] - 1                              # 0-based centre voxel
             lo = c0 - half
@@ -92,6 +111,7 @@ def extract_streamed(path, centres, box_in, box_out=None, window=None, chunk=16,
                 z = have_hi
                 while z < target:
                     z1 = min(target, z + chunk)
+                    tr = time.perf_counter()
                     raw = np.empty((z1 - z, ny, nx), dtype=dtype)
                     _pread_into(fd, raw, offset + z * plane_bytes)
                     block = raw.astype(np.float32, copy=False)
@@ -101,12 +121,13 @@ def extract_streamed(path, centres, box_in, box_out=None, window=None, chunk=16,
                     slots = np.arange(z, z1) % window
                     buf[slots] = block
                     nread += z1 - z
+                    t_io += time.perf_counter() - tr
                     z = z1
                 have_hi = target
             # in-tomogram region of the box, xyz
             a = np.maximum(lo, 0)
             b = np.minimum(hi, (nx, ny, nz))
-            reg = buf[np.arange(a[2], b[2]) % window][:, a[1]:b[1], a[0]:b[0]]   # (z, y, x)
+            reg = _ring_region(buf, a[2], b[2], a[1], b[1], a[0], b[0])        # (z, y, x)
             reg = np.transpose(reg, (2, 1, 0)).astype(np.float32)               # → xyz
             mu, sd = float(reg.mean()), float(reg.std(ddof=1)) if reg.size > 1 else 1.0
             sub = np.zeros((box_in,) * 3, dtype=np.float32)
@@ -116,12 +137,12 @@ def extract_streamed(path, centres, box_in, box_out=None, window=None, chunk=16,
             out[i] = (fourier_crop(sub, box_out) if box_out != box_in else sub).astype(out_dtype, copy=False)
             if log and (done + 1) % 500 == 0:
                 dt = time.perf_counter() - t0
-                log(f"    {done + 1}/{len(order)} boxes, {nread}/{nz} planes read, "
-                    f"{nread * ny * nx * 4 / 1e9 / max(dt, 1e-9):.2f} GB/s")
+                log(f"    {done + 1}/{len(order)} boxes, {nread}/{nz} planes read; "
+                    + _rates(nread * plane_bytes, t_io, dt, done + 1))
         if log:
             dt = time.perf_counter() - t0
-            log(f"    {len(order)} boxes in {dt:.0f} s, {nread} planes read "
-                f"({nread * ny * nx * 4 / 1e9:.1f} GB, {nread * ny * nx * 4 / 1e9 / max(dt, 1e-9):.2f} GB/s)")
+            log(f"    {len(order)} boxes in {dt:.0f} s, {nread} planes ({nread * plane_bytes / 1e9:.1f} GB); "
+                + _rates(nread * plane_bytes, t_io, dt, len(order)))
     finally:
         os.close(fd)
     return out
