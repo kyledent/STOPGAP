@@ -38,11 +38,14 @@ def fourier_crop(vol, n_out):
     return backend.to_numpy(out).astype(np.float32)
 
 
-def extract_streamed(path, centres, box_in, box_out=None, window=None, chunk=16, log=print):
+def extract_streamed(path, centres, box_in, box_out=None, window=None, chunk=16, log=print,
+                     out_dtype=np.float32):
     """Boxes around integer 1-based ``centres`` (N, 3 xyz) of the MRC at ``path``.
 
-    Returns a list of ``box_out``-cubed float32 xyz arrays in input order (``box_out`` defaults to
-    ``box_in``). ``window`` planes (default ``box_in + 128``) are held at once.
+    Returns a list of ``box_out``-cubed xyz arrays in input order (``box_out`` defaults to
+    ``box_in``), stored as ``out_dtype`` (float32; float16 halves host memory for large sets — the
+    boxes are normalised, so its ~5e-4 relative step is far below the voxel noise). ``window``
+    planes (default ``box_in + 128``) are held at once.
     """
     import mrcfile
     box_out = box_out or box_in
@@ -86,7 +89,7 @@ def extract_streamed(path, centres, box_in, box_out=None, window=None, chunk=16,
             s = a - lo
             sub[s[0]:s[0] + reg.shape[0], s[1]:s[1] + reg.shape[1], s[2]:s[2] + reg.shape[2]] = \
                 (reg - mu) / (sd if sd > 0 else 1.0)
-            out[i] = fourier_crop(sub, box_out) if box_out != box_in else sub
+            out[i] = (fourier_crop(sub, box_out) if box_out != box_in else sub).astype(out_dtype, copy=False)
             if log and (done + 1) % 500 == 0:
                 dt = time.perf_counter() - t0
                 log(f"    {done + 1}/{len(order)} boxes, {nread}/{nz} planes read, "

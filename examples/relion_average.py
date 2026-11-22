@@ -41,6 +41,13 @@ VARIANTS = {
 }
 
 
+class Float32View(dict):
+    """Boxes stored in a compact dtype, handed to the averaging as float32."""
+
+    def __getitem__(self, k):
+        return dict.__getitem__(self, k).astype(np.float32)
+
+
 def soft_sphere(n, radius_px, edge_px):
     c = n // 2
     x, y, z = np.indices((n, n, n)) - c
@@ -111,6 +118,11 @@ def main():
     ap.add_argument("--edge", type=float, default=20.0, help="Å")
     ap.add_argument("--relion-halves", default=None, help="h1.mrc,h2.mrc of the RELION run (same grid)")
     ap.add_argument("--n", type=int, default=0, help="cap particles per tomogram (tests)")
+    ap.add_argument("--store-dtype", choices=("float32", "float16"), default="float32",
+                    help="host storage of the extracted boxes (float16 halves memory; boxes are "
+                    "converted back to float32 before any arithmetic)")
+    ap.add_argument("--window", type=int, default=None, help="planes held by the extractor "
+                    "(default box*bin + 128; minimum box*bin)")
     ap.add_argument("--plan-only", action="store_true", help="mapping + frame report, no extraction")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
@@ -217,12 +229,14 @@ def main():
     del fake
     backend.free_pool()
 
-    subs, t0 = {}, time.perf_counter()
+    subs, t0 = Float32View(), time.perf_counter()
+    say(f"- boxes stored as {a.store_dtype}; extractor window {a.window or box_in + 128} planes")
     for t in sorted(set(tomos)):
         idx = [i for i in keep if tomos[i] == t]
         path = os.path.join(a.tomo_dir, a.tomo_pattern.format(tomo=t))
         say(f"- extracting {len(idx)} boxes {box_in}³ → {a.box}³ from `{os.path.basename(path)}`")
-        boxes = extract_streamed(path, centre[idx], box_in, a.box, log=print)
+        boxes = extract_streamed(path, centre[idx], box_in, a.box, window=a.window, log=print,
+                                 out_dtype=np.dtype(a.store_dtype))
         for i, b in zip(idx, boxes):
             subs[i + 1] = b
         backend.free_pool()

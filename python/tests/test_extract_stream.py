@@ -52,3 +52,12 @@ def test_streamed_with_crop(tmp_path):
     b = extract_streamed(str(p), c, 16, box_out=8, log=None)[0]
     ref = fourier_crop(backend.to_numpy(extract_subtomo(xyz, c[0].astype(float), 16)), 8)
     assert b.shape == (8, 8, 8) and np.allclose(b, ref, atol=1e-5)
+
+
+def test_streamed_float16_storage(tmp_path):
+    p, xyz = _tomo(tmp_path)
+    c = np.array([[22, 18, 20], [5, 30, 10]])
+    b32 = extract_streamed(str(p), c, 12, log=None)
+    b16 = extract_streamed(str(p), c, 12, window=12, log=None, out_dtype=np.float16)
+    for x, y in zip(b32, b16):
+        assert y.dtype == np.float16 and np.allclose(x, y.astype(np.float32), atol=4e-3)
