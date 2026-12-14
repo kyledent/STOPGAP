@@ -335,9 +335,14 @@ def build_masks(n, px, avg):
 
 # ----------------------------------------------------------------------------- runners
 
+DIP_DRAWS = None   # set from --dip-draws
+
+
 def run_ours(js_root, h1, h2, out_json, mask=None):
     cmd = ["node", os.path.join(HERE, "ours_fsc.mjs"), "--js-root", js_root,
            "--half1", h1, "--half2", h2, "--out", out_json]
+    if DIP_DRAWS:
+        cmd += ["--dip-draws", str(DIP_DRAWS)]
     if mask:
         cmd += ["--mask", mask]
     subprocess.run(cmd, check=True, capture_output=True, text=True)
@@ -838,6 +843,7 @@ def tables_md(recs):
         pr = [m for m in r["masks"] if m.get("peer_dip_test")]
         if pr:
             L += ["### Peer dip test (its band, averaged null, testability) vs a 20-draw reference null on the same band", "",
+                  f"Peer null draws: {DIP_DRAWS or 'JS default'}.", "",
                   "| mask | band | testable | dip | null: peer | null: 20-draw mean ± sd | tested: peer | tested: 20-draw | max |Δnull|/sd |",
                   "|---|---|---|---|---|---|---|---|---|"]
             for m in pr:
@@ -876,6 +882,8 @@ def main():
     ap.add_argument("--out", required=True, help="figures + tables")
     ap.add_argument("--work", required=True, help="scratch: masks, per-run JSON (stays local)")
     ap.add_argument("--spacing", type=float, default=33.0, help="lattice repeat (Å)")
+    ap.add_argument("--dip-draws", type=int, default=None,
+                    help="draws for the JS dip-band null (default: the JS default)")
     ap.add_argument("--relion-seeds", type=int, default=10,
                     help="RELION --random_seed sweep length for --seed-masks")
     ap.add_argument("--seed-masks", nargs="*", default=["sph_R86_W0", "sph_R86_W6"],
@@ -883,6 +891,8 @@ def main():
     ap.add_argument("--relion", default=shutil.which("relion_postprocess") or
                     os.path.join(os.environ.get("RELION_BIN", ""), "relion_postprocess"))
     args = ap.parse_args()
+    global DIP_DRAWS
+    DIP_DRAWS = args.dip_draws
     args.va_src = os.path.abspath(args.va_src)
     if not (args.relion and os.path.exists(args.relion)):
         print("relion_postprocess not found: RELION columns will be n/a")

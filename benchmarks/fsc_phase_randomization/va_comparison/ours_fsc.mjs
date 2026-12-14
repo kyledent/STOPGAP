@@ -3,7 +3,7 @@
 // run in Node 20+. The JS repo is not vendored: pass its checkout with --js-root.
 //
 //   node ours_fsc.mjs --js-root <emdb-predep-web> --half1 a.mrc --half2 b.mrc \
-//        [--mask m.mrc] [--claimed 20] --out ours.json
+//        [--mask m.mrc] [--claimed 20] [--dip-draws 10] --out ours.json
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,7 +17,9 @@ const { halfmapFsc } = await import(pathToFileURL(path.join(root, "js/fsccompute
 const { halfmapFindings, shapeMetrics } = await import(pathToFileURL(path.join(root, "js/fsc.js")));
 
 const f = (p) => new File([fs.readFileSync(p)], path.basename(p));
-const res = await halfmapFsc({ half1: f(args.half1), half2: f(args.half2), mask: args.mask ? f(args.mask) : null });
+const opts = { half1: f(args.half1), half2: f(args.half2), mask: args.mask ? f(args.mask) : null };
+if (args["dip-draws"]) opts.draws = Number(args["dip-draws"]);      // dip-band null draws (>= 0356991)
+const res = await halfmapFsc(opts);
 const claimed = args.claimed ? Number(args.claimed) : null;
 const r = halfmapFindings(res, claimed);
 const out = {

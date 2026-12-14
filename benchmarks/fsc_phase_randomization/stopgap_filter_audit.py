@@ -85,8 +85,25 @@ def audit(name, h1, h2):
     last_power = [int(max(k for k in ks[1:] if rel[i, k] > 1e-8)) for i in range(2)]
     L = n * px
     dc = [float(a.sum()), float(b.sum())]
+    # Where the profile actually ends: STOPGAP evaluates the Gaussian edge at INTEGER radii only
+    # (sg_bandpass_filter_1d), zeroes values < e^-2 there, then pchip-interpolates that 1D profile
+    # onto the 3D grid and thresholds at e^-2 again. The cut-off is where the interpolant drops below
+    # e^-2, not where the continuous Gaussian does.
+    from scipy.interpolate import PchipInterpolator
+    from stopgap_py.filters.bandpass import bandpass_1d
+    radius = int(np.ceil(n / 2))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        prof = bandpass_1d(radius, lp_rad, 2, 0, 0)
+    rr = np.linspace(0, radius, 200001)
+    vals = PchipInterpolator(np.arange(radius + 1), prof, extrapolate=False)(rr)
+    above = rr[(vals > np.exp(-2)) & (rr > 0)]
+    cut_interp = float(above.max())
+    cut_gauss = float(lp_rad + 2 * np.sqrt(2))                 # continuous Gaussian at e^-2
     rec = {
         "name": name, "box": n, "pixel_A": px,
+        "profile_at_integer_radii": [float(x) for x in prof],
+        "cutoff_radius_interpolated_px": cut_interp,
+        "cutoff_radius_continuous_gaussian_px": cut_gauss,
         "final_average_lowpass": {"lp_rad_px": lp_rad, "lp_sigma_px": 2, "hp_rad": 0, "hp_sigma": 0},
         "filter_dc_gain": float(filt[0, 0, 0]),
         "filter_shell_mean_gain": gain.tolist(), "filter_shell_min": gmin.tolist(), "filter_shell_max": gmx.tolist(),
@@ -148,6 +165,9 @@ def main():
               f"maps carry power to shell {rec['maps_last_shell_with_power']}; filter DC gain {rec['filter_dc_gain']:.0f}; "
               f"DC terms {rec['dc_terms'][0]:+.2e} {rec['dc_terms'][1]:+.2e} (opposite: {rec['dc_opposite_signs']})")
         print("   mean gain per shell 0..: " + " ".join(f"{g:.2f}" for g in rec["filter_shell_mean_gain"]))
+        print(f"   cut-off radius: interpolated profile {rec['cutoff_radius_interpolated_px']:.3f} px "
+              f"(continuous Gaussian would be {rec['cutoff_radius_continuous_gaussian_px']:.3f} px); "
+              f"integer profile 12..16: " + " ".join(f"{x:.3f}" for x in rec["profile_at_integer_radii"][12:17]))
     with open(os.path.join(args.out, "stopgap_filter_audit.json"), "w") as fh:
         json.dump(recs, fh, indent=1)
 
