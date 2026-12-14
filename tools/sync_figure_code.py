@@ -53,8 +53,28 @@ POSER_CMD = "python3 -m poser.symmetry_axis_search --i <map> --out <fig> --json 
 ALL = "benchmarks/fsc_phase_randomization/make_all_figures.py"
 ALL_CMD = "python3 make_all_figures.py --maps <maps> --out <fig> --label <label>"
 
+VA = "benchmarks/fsc_phase_randomization/va_comparison/va_mask_study.py"
+VA_CMD = ("python3 va_mask_study.py --va-src <va sdist> --js-root <emdb-predep-web> "
+          "--set <name>=<half1>,<half2> [--set ...] --out <fig> --work <scratch>")
+
+RPP = "benchmarks/fsc_phase_randomization/relion_postprocess_study.py"
+RPP_CMD = ("python3 relion_postprocess_study.py --set <name>=<half1>,<half2> [--set ...] "
+           "--out <fig> --work <scratch> [--va-json <va_mask_study.json>]")
+
+FAUD = "benchmarks/fsc_phase_randomization/stopgap_filter_audit.py"
+FAUD_CMD = "python3 stopgap_filter_audit.py --set <name>=<half1>,<half2> [--set ...] --out <fig>"
+
+# figure-name prefix -> (script, command): for outputs named per input set
+FIGURE_PATTERNS = [
+    ("relion_postprocess_", RPP, RPP_CMD),
+    ("stopgap_filter_", FAUD, FAUD_CMD),
+    ("va_vs_ours_", VA, VA_CMD),
+    ("mask_series_", VA, VA_CMD),
+]
+
 # figure -> (script, command that produces it)
 FIGURE_CODE = {
+    "va_mask_study.json": (VA, VA_CMD),
     "fig01_maps_and_mask.png": (STUDY, STUDY_CMD),
     "fig02_stock_vs_patched.png": (STUDY, STUDY_CMD),
     "fig03_cutoff_sweep.png": (STUDY, STUDY_CMD),
@@ -112,6 +132,11 @@ SUPPORT = [
     "benchmarks/fsc_phase_randomization/make_all_figures.py",
     "benchmarks/fsc_phase_randomization/oracle/fsc_oracle.sgcmds",
     "parity/oracle_console.sh",
+    "benchmarks/fsc_phase_randomization/relion_fsc.py",
+    "benchmarks/fsc_phase_randomization/va_comparison/va_fsc.py",
+    "benchmarks/fsc_phase_randomization/va_comparison/ours_fsc.mjs",
+    "benchmarks/fsc_phase_randomization/va_comparison/mask_search.mjs",
+    "benchmarks/fsc_phase_randomization/va_comparison/verify_randomisation.mjs",
 ]
 
 
@@ -150,7 +175,8 @@ def sync_one(figures, check):
 
     present = {f for f in os.listdir(figures)
                if f.endswith((".png", ".json", ".pdf", ".svg"))} if os.path.isdir(figures) else set()
-    for f in sorted(present - set(FIGURE_CODE)):
+    patterned = {f for f in present if any(f.startswith(pre) for pre, _, _ in FIGURE_PATTERNS)}
+    for f in sorted(present - set(FIGURE_CODE) - patterned):
         stale.append(f"figure with no registered producer: {f}")
 
     if not check:
@@ -164,13 +190,17 @@ def sync_one(figures, check):
         for fig in sorted(FIGURE_CODE):
             script, cmd = FIGURE_CODE[fig]
             lines.append(f"| `{fig}` | `{script}` | `{cmd}` |")
+        for pre, script, cmd in FIGURE_PATTERNS:
+            lines.append(f"| `{pre}<set>.png` | `{script}` | `{cmd}` |")
         lines += ["", "## Supporting files mirrored into `code/`", ""]
         for rel in SUPPORT:
             lines.append(f"- `{rel}`")
         lines += ["", "## Inputs", "",
                   "- Half-maps: `../extracted/4_FSC/ref_{A,B}_{21,31}.mrc` — 32³ @ 7.16 Å/px",
                   "- MATLAB oracle: MCR R2020b + `STOPGAP/exec/lib/sg_toolbox` console,",
-                  "  driven by `oracle_console.sh` with `fsc_oracle.sgcmds`", ""]
+                  "  driven by `oracle_console.sh` with `fsc_oracle.sgcmds`",
+                  "- VA comparison (`va_comparison/`): half-map sets under `../extracted/`; EMDB VA",
+                  "  0.0.1.dev135 sdist and an emdb-predep-web checkout, both outside the repo", ""]
         with open(os.path.join(figures, "MANIFEST.md"), "w") as fh:
             fh.write("\n".join(lines))
 
