@@ -64,17 +64,23 @@ RPP_CMD = ("python3 relion_postprocess_study.py --set <name>=<half1>,<half2> [--
 FAUD = "benchmarks/fsc_phase_randomization/stopgap_filter_audit.py"
 FAUD_CMD = "python3 stopgap_filter_audit.py --set <name>=<half1>,<half2> [--set ...] --out <fig>"
 
+LEAK = "benchmarks/fsc_phase_randomization/va_comparison/mask_leakage_audit.py"
+LEAK_CMD = ("python3 mask_leakage_audit.py --set <name>=<half1>,<half2> [--set ...] --out <fig> "
+            "--draws 200 --study-json <fig>/va_mask_study.json")
+
 # figure-name prefix -> (script, command): for outputs named per input set
 FIGURE_PATTERNS = [
     ("relion_postprocess_", RPP, RPP_CMD),
     ("stopgap_filter_", FAUD, FAUD_CMD),
     ("va_vs_ours_", VA, VA_CMD),
     ("mask_series_", VA, VA_CMD),
+    ("mask_leakage_", LEAK, LEAK_CMD),
 ]
 
 # figure -> (script, command that produces it)
 FIGURE_CODE = {
     "va_mask_study.json": (VA, VA_CMD),
+    "MASK_LEAKAGE_TABLES.md": (LEAK, LEAK_CMD),
     "fig01_maps_and_mask.png": (STUDY, STUDY_CMD),
     "fig02_stock_vs_patched.png": (STUDY, STUDY_CMD),
     "fig03_cutoff_sweep.png": (STUDY, STUDY_CMD),
