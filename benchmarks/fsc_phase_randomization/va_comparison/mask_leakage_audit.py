@@ -27,6 +27,11 @@ script separates what the mask creates from what the halves share, for every mas
    FSC that comes from content >= 3 shells lower (split each half at that shell, mask both
    parts, keep the low-low cross term).
 5. **Mask spectrum.** The shell radius holding 90 % / 99 % of |M|^2: how far the mask spreads.
+6. **Gaussian-filtered spheres** (``--gauss-sigmas-px``): the hard sphere of each radius
+   convolved with a 3D Gaussian of sigma s (voxels), i.e. its spectrum multiplied by
+   exp(-2 pi^2 s^2 k^2), run through the same tests beside the cosine-edged family. Each row
+   also records the mean known-answer FSC over the shells where it is truly 0 (edge+1..band
+   limit) and the mask's largest value on the box faces (a mask cut by the box wraps).
 
 Usage:
     python3 mask_leakage_audit.py --set name=half1.mrc,half2.mrc [--set ...] --out <figdir>
@@ -46,7 +51,8 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from va_mask_study import build_masks, read_map, _radius      # noqa: E402
+from scipy import ndimage                                        # noqa: E402
+from va_mask_study import build_masks, cosine_sphere, read_map, _radius      # noqa: E402
 
 THR = 0.143
 
@@ -145,10 +151,19 @@ def analyse(name, h1, h2, args, study):
     A, B = np.fft.fftn(a), np.fft.fftn(b)
     st = {r["mask"]: r for r in (study or {}).get("masks", [])}
     rows = []
-    for mname, kind, params, m in build_masks(n, px, 0.5 * (a + b)):
+    masks = build_masks(n, px, 0.5 * (a + b))
+    for R in (43.0, 57.0, 72.0, 86.0, 100.0):
+        hard = cosine_sphere(n, px, R, 0.0)
+        for sg in args.gauss_sigmas_px:
+            masks.append((f"gsph_R{R:.0f}_G{sg:g}px", "gauss_sphere", {"radius_A": R, "sigma_px": sg},
+                          ndimage.gaussian_filter(hard, sg, mode="constant")))
+    for mname, kind, params, m in masks:
         d = (a - b)[m > 0]
         mc = m[m > 0]
-        corr_md = float(np.corrcoef(mc, d)[0, 1]) if kind not in ("sphere", "stopgap") and mc.std() > 0 else 0.0
+        corr_md = float(np.corrcoef(mc, d)[0, 1]) if kind not in ("sphere", "stopgap", "gauss_sphere") and mc.std() > 0 else 0.0
+        faces = float(max(
+            np.abs(m[0]).max(), np.abs(m[-1]).max(), np.abs(m[:, 0]).max(), np.abs(m[:, -1]).max(),
+            np.abs(m[:, :, 0]).max(), np.abs(m[:, :, -1]).max()))
         nul = np.array([S.fsc(m * x, m * y) for x, y in null_pairs])
         lk = np.array([S.fsc(m * x, m * y) for x, y in leak_pairs])
         real = S.fsc(m * a, m * b)
@@ -174,6 +189,9 @@ def analyse(name, h1, h2, args, study):
             "null_max_abs_mean": float(np.max(np.abs(nul.mean(0)[:K]))),
             "leak_mean": lk.mean(0).tolist(), "leak_reach_shell": reach(lk.mean(0), edge, K),
             "leak_beyond_band": lk.mean(0)[K:].tolist(),
+            "leak_in_band_mean": float(lk.mean(0)[edge:K].mean()),
+            "dip_fill_mean_error": float(np.mean(lk.mean(0)[1:edge] - true_leak[1:edge])),
+            "mask_on_box_faces": faces,
             "leak_dip_fill": {"true": true_leak[:edge].tolist(), "masked": lk.mean(0)[:edge].tolist()},
             "real_masked": real.tolist(),
             "real_far_share": far.tolist(),
@@ -229,6 +247,65 @@ def figure(rec, out):
     return p
 
 
+def figure_gauss(rec, out):
+    K, E, n = rec["band_limit_shell"], rec["edge_shell"], rec["box"]
+    ks = np.arange(1, n // 2 + 1)
+    cos = [r for r in rec["masks"] if r["kind"] == "sphere"]
+    gau = [r for r in rec["masks"] if r["kind"] == "gauss_sphere"]
+    if not gau:
+        return None
+    Rs = sorted({r["params"]["radius_A"] for r in cos})
+    Ws = sorted({r["params"]["edge_A"] for r in cos})
+    Gs = sorted({r["params"]["sigma_px"] for r in gau})
+    fig, ax = plt.subplots(1, 4, figsize=(19, 4.2))
+    vmax = max(r["leak_in_band_mean"] for r in cos + gau)
+    for a_, fam, cols, key, lab in ((ax[0], cos, Ws, "edge_A", "cosine edge (Å)"),
+                                    (ax[1], gau, Gs, "sigma_px", f"Gaussian σ (px; 1 px = {rec['pixel_A']:.2f} Å)")):
+        img = np.array([[next(x for x in fam if x["params"]["radius_A"] == R and x["params"][key] == c)["leak_in_band_mean"]
+                         for c in cols] for R in Rs])
+        im = a_.imshow(img, origin="lower", cmap="magma", aspect="auto", vmin=0, vmax=vmax)
+        for i in range(len(Rs)):
+            for j in range(len(cols)):
+                a_.text(j, i, f"{img[i, j]:.2f}", ha="center", va="center",
+                        color="w" if img[i, j] < vmax / 2 else "k", fontsize=8)
+        a_.set_xticks(range(len(cols)), [f"{c:g}" for c in cols])
+        a_.set_yticks(range(len(Rs)), [f"{r:.0f}" for r in Rs])
+        a_.set_xlabel(lab)
+        a_.set_ylabel("sphere radius (Å)")
+        a_.set_title(f"mean known-answer FSC, shells {E + 1}–{K} (true 0)", fontsize=8)
+        fig.colorbar(im, ax=a_)
+    for fam, mk, c in ((cos, "o", "#2980b9"), (gau, "s", "#e67e22")):
+        ax[2].scatter([r["mask_spectrum_shell_99"] for r in fam], [r["leak_in_band_mean"] for r in fam],
+                      marker=mk, color=c, s=18, label="cosine-edged" if fam is cos else "Gaussian-filtered")
+    sg = [r for r in rec["masks"] if r["kind"] == "stopgap"]
+    if sg:
+        ax[2].scatter([sg[0]["mask_spectrum_shell_99"]], [sg[0]["leak_in_band_mean"]], marker="*", s=80,
+                      color="k", label="STOPGAP sphere")
+    ax[2].set_xlabel("shell holding 99 % of |FT(mask)|²")
+    ax[2].set_ylabel(f"mean false FSC, shells {E + 1}–{K}")
+    ax[2].legend(fontsize=7)
+    ax[2].set_title("leakage tracks the mask's spectral width", fontsize=8)
+    R0 = 72.0
+    colg = plt.cm.plasma(np.linspace(0, 0.85, len(Gs)))
+    for g, c in zip(Gs, colg):
+        r = next(x for x in gau if x["params"] == {"radius_A": R0, "sigma_px": g})
+        ax[3].plot(ks, r["leak_mean"], "o-", ms=3, color=c, label=f"σ {g:g} px")
+    r = next(x for x in cos if x["params"] == {"radius_A": R0, "edge_A": 0.0})
+    ax[3].plot(ks, r["leak_mean"], "--", color="grey", label="hard edge")
+    ax[3].plot(ks, rec["leak_true"], "k-", lw=2, label="true FSC")
+    ax[3].axhline(THR, color="grey", ls=":", lw=0.8)
+    ax[3].axvline(E + 0.5, color="#c0392b", ls="--", lw=0.8)
+    ax[3].axvline(K + 0.5, color="black", ls="--", lw=0.8)
+    ax[3].set_xlabel("shell")
+    ax[3].set_title(f"{rec['name']}: known answer, R {R0:.0f} Å, Gaussian-filtered", fontsize=8)
+    ax[3].legend(fontsize=6)
+    fig.tight_layout()
+    p = os.path.join(out, f"mask_leakage_gauss_{rec['name']}.png")
+    fig.savefig(p, dpi=140)
+    plt.close(fig)
+    return p
+
+
 def tables(recs):
     L = ["# Mask leakage audit", "",
          "Generated by `mask_leakage_audit.py`. Shells are ROUND shells of the box; 'beyond band' = shells past the "
@@ -240,7 +317,9 @@ def tables(recs):
               f"Sanity: unmasked leakage surrogate above shell {E}: max |mean FSC| = {np.max(np.abs(unm[E:K])):.3f} (true 0).", "",
               "| mask | inside | corr(mask, A−B) | |M|² 90/99 % shell | null max |mean| | leakage reach (true edge "
               f"{E}, in band) | known-answer leak, shells {K + 1}..{rec['box'] // 2} | real masked FSC, shells {K + 1}..{rec['box'] // 2} | share from ≥3 shells lower, shells {K + 1}.. | "
-              "study phase-rand. null, same shells |", "|---|---|---|---|---|---|---|---|---|---|"]
+              "study phase-rand. null, same shells | mean known-answer FSC, shells "
+              f"{E + 1}..{K} (true 0) | dip fill (masked − true, shells 2..{E}) | mask on box faces |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in rec["masks"]:
             sr = r["study_random"]
             srt = " ".join(f"{x:+.2f}" for x in sr[K:]) if sr else "–"
@@ -249,7 +328,8 @@ def tables(recs):
                      f"{r['mask_spectrum_shell_90']}/{r['mask_spectrum_shell_99']} | {r['null_max_abs_mean']:.3f} | "
                      f"{r['leak_reach_shell']} | " + " ".join(f"{x:+.2f}" for x in r["leak_beyond_band"]) + " | "
                      + " ".join(f"{x:+.2f}" for x in r["real_beyond_band"]) + " | "
-                     + " ".join(f"{x:+.2f}" for x in far) + f" | {srt} |")
+                     + " ".join(f"{x:+.2f}" for x in far) + f" | {srt} | {r['leak_in_band_mean']:+.3f} | "
+                     f"{r['dip_fill_mean_error']:+.3f} | {r['mask_on_box_faces']:.3f} |")
         L.append("")
     return "\n".join(L)
 
@@ -261,6 +341,8 @@ def main():
     ap.add_argument("--edge", type=int, default=8, help="shared signal only in shells <= edge")
     ap.add_argument("--draws", type=int, default=30)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--gauss-sigmas-px", type=float, nargs="*", default=[0.5, 1.0, 1.5, 2.0, 3.0],
+                    help="Gaussian-filtered sphere family: sigma in voxels (empty to skip)")
     ap.add_argument("--study-json", default=None, help="va_mask_study.json: adds its phase-randomised null")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -273,6 +355,7 @@ def main():
         h1, h2 = pair.split(",")
         rec = analyse(name, h1, h2, args, study.get(name))
         rec["figure"] = figure(rec, args.out)
+        rec["figure_gauss"] = figure_gauss(rec, args.out)
         recs.append(rec)
         print(f"{name}: band limit {rec['band_limit_shell']}; reach per sphere R (W=6): " +
               ", ".join(f"{r['params']['radius_A']:.0f}->{r['leak_reach_shell']}" for r in rec["masks"]
