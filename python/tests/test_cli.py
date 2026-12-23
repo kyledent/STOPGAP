@@ -288,3 +288,31 @@ def test_subtomo_multiref_run_from_disk(tmp_path):
     assigned = [int(nm["class"][i]) for i in range(6)]
     assert sum(a == t for a, t in zip(assigned, truth)) >= 5      # classified by alignment
     assert (tmp_path / "ref" / "ref_class2_A_2.mrc").exists()     # per-class average written
+
+
+def test_import_relion_poses_positions_bin(tmp_path, capsys):
+    from stopgap_py.io.motl import read_motl
+    from stopgap_py.io.relion import relion_matrix
+    star = tmp_path / "run_data.star"
+    star.write_text(
+        "data_optics\n\nloop_\n_rlnOpticsGroup #1\n_rlnTomoTiltSeriesPixelSize #2\n1 2.0\n\n"
+        "data_particles\n\nloop_\n_rlnTomoName #1\n_rlnCenteredCoordinateXAngst #2\n"
+        "_rlnCenteredCoordinateYAngst #3\n_rlnCenteredCoordinateZAngst #4\n_rlnAngleRot #5\n"
+        "_rlnAngleTilt #6\n_rlnAnglePsi #7\n_rlnRandomSubset #8\n_rlnTomoParticleName #9\n"
+        "ta 13.0 -8.0 4.0 20.0 70.0 -40.0 1 ta/1\ntb 0.0 0.0 0.0 -150.0 120.0 10.0 2 tb/1\n")
+    tomos = tmp_path / "tomograms.star"
+    tomos.write_text("data_global\n\nloop_\n_rlnTomoName #1\n_rlnTomoSizeX #2\n_rlnTomoSizeY #3\n"
+                     "_rlnTomoSizeZ #4\nta 100 80 40\ntb 64 64 32\n")
+    out, lst = str(tmp_path / "allmotl_1.star"), str(tmp_path / "tomos.txt")
+    assert main(["import", "relion", str(star), "--tomograms", str(tomos), "-o", out,
+                 "--bin", "2", "--tomo-list", lst]) == 0
+    m = read_motl(out)
+    # ta: offset (6.5, -4, 2) px at bin 1 → (3.25, -2, 1) at bin 2; binned centre = 50/2+1, 40/2+1, 20/2+1
+    pos = [m[k][0] + m[s][0] for k, s in (("orig_x", "x_shift"), ("orig_y", "y_shift"), ("orig_z", "z_shift"))]
+    assert np.allclose(pos, [3.25 + 26, -2 + 21, 1 + 11], atol=1e-4)
+    assert float(m["orig_x"][0]).is_integer() and 0 <= m["x_shift"][0] < 1
+    for i, ang in enumerate([(20.0, 70.0, -40.0), (-150.0, 120.0, 10.0)]):
+        assert np.allclose(euler2matrix(m["phi"][i], m["psi"][i], m["the"][i]), relion_matrix(*ang), atol=2e-3)
+    assert list(m["halfset"]) == ["A", "B"]
+    assert open(lst).read() == "1\tta\n2\ttb\n"
+    assert "2 particles from 2 tomograms" in capsys.readouterr().out

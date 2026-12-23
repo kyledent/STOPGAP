@@ -202,6 +202,39 @@ def cmd_import_emclarity(args):
     return 0
 
 
+def cmd_import_relion(args):
+    """RELION 5 particles → motl: integer origins + sub-voxel remainder in the shifts."""
+    import numpy as np
+    from .io import relion as rl
+    from .io.motl import write_motl
+    parts, optics = rl.read_particles(args.star)
+    if args.pixel_size:
+        px = args.pixel_size
+    elif "rlnTomoTiltSeriesPixelSize" in optics:
+        px = float(optics["rlnTomoTiltSeriesPixelSize"][0])
+    else:
+        raise SystemExit("stopgap import relion: no data_optics pixel size; pass --pixel-size")
+    sizes = rl.read_tomogram_sizes(args.tomograms)
+    motl, tnums = rl.particles_to_motl(parts, px, sizes)
+    b = float(args.bin)
+    for i, t in enumerate(parts["rlnTomoName"]):
+        size = np.asarray(sizes[t], dtype=np.float64)
+        p = np.array([motl["orig_x"][i], motl["orig_y"][i], motl["orig_z"][i]])
+        # centre-to-centre: offset from the centre scales by 1/bin; binned size floor(size/bin)
+        pb = (p - (size / 2.0 + 1.0)) / b + np.floor(size / b) / 2.0 + 1.0
+        o = np.floor(pb)
+        motl["orig_x"][i], motl["orig_y"][i], motl["orig_z"][i] = o
+        motl["x_shift"][i], motl["y_shift"][i], motl["z_shift"][i] = pb - o
+    write_motl(args.output, motl)
+    if args.tomo_list:
+        with open(args.tomo_list, "w") as fh:
+            for t, k in sorted(tnums.items(), key=lambda kv: kv[1]):
+                fh.write(f"{k}\t{t}\n")
+    print(f"stopgap import relion: {len(parts['rlnTomoName'])} particles from {len(tnums)} tomograms, "
+          f"{px} Å/px, bin {args.bin} → {args.output}")
+    return 0
+
+
 def cmd_mask_sphere(args):
     import numpy as np
     from .io.mrc import write_mrc
@@ -364,6 +397,16 @@ def build_parser():
     emc.add_argument("--cycle", default="cycle001"); emc.add_argument("--geometry", default="Avg_geometry")
     emc.add_argument("--transpose", action="store_true", help="use Rᵀ (invert) for the rotation convention")
     emc.set_defaults(func=cmd_import_emclarity)
+    rln = isub.add_parser("relion", help="RELION 5 tomography particles STAR → motl")
+    rln.add_argument("star", help="particles.star or a refinement's run_data.star")
+    rln.add_argument("--tomograms", required=True, help="tomograms.star (rlnTomoSize*)")
+    rln.add_argument("-o", "--output", required=True)
+    rln.add_argument("--pixel-size", type=float, default=None,
+                     help="tilt-series pixel size, Å (default: data_optics rlnTomoTiltSeriesPixelSize)")
+    rln.add_argument("--bin", type=float, default=1.0,
+                     help="binning of the tomograms the motl will index (centre-to-centre mapping)")
+    rln.add_argument("--tomo-list", default=None, help="write 'tomo_num<TAB>rlnTomoName' here")
+    rln.set_defaults(func=cmd_import_relion)
 
     # mask sphere
     mk = sub.add_parser("mask", help="mask generation")
