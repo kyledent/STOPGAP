@@ -366,8 +366,8 @@ def main():
         except Exception as e:
             say(f"| {v} | FAILED: {type(e).__name__}: {e} |")
             continue
-        write_mrc(os.path.join(a.out, f"avg_{v}_half1.mrc"), avg["ref_A"])
-        write_mrc(os.path.join(a.out, f"avg_{v}_half2.mrc"), avg["ref_B"])
+        write_mrc(os.path.join(a.out, f"avg_{v}_half1.mrc"), avg["ref_A"], pixel_size=apix)
+        write_mrc(os.path.join(a.out, f"avg_{v}_half2.mrc"), avg["ref_B"], pixel_size=apix)
         line = (f"| {v} | {avg['counts']['A']}/{avg['counts']['B']} | {first_below(f, 0.5, B, apix):.1f} Å "
                 f"| {first_below(f, 0.143, B, apix):.1f} Å | {pr143} ")
         cross = {}
