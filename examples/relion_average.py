@@ -10,14 +10,22 @@ shift``, plus a per-tomogram frame constant), cut from the bin-1 tomograms by th
 extractor, Fourier-cropped to ``--bin``, and averaged by STOPGAP-python's gold-standard averaging
 with RELION's own half-sets. The half maps are scored as the RELION run was scored: the FSC inside
 a soft sphere (radius ``--mask-radius`` Å, raised-cosine edge ``--edge`` Å outward), first 0.143
-crossing; plus the phase-randomised masked FSC; plus the correlation with RELION's map.
+crossing; plus the phase-randomised masked FSC. Against RELION, each half is compared with RELION's
+OPPOSITE half (no particle in common, given RELION's own half-sets): every downward crossing of the
+cross-FSC is listed, so a one-shell dip is not mistaken for the resolution, and the correlation is
+taken after a low-pass (``--cc-lowpass`` Å), because unfiltered half maps are dominated by noise.
+Those two rows need both maps in one frame; ``--relion-halves`` maps must be on the output grid.
 
 Extraction happens ONCE at integer centres; every variant is a pose or Fourier-shift change on the
 same boxes, so the controls cost an average each, not a pass over the tomograms:
   main     — the convention under test (``A``), frame constant applied
   T        — ``Aᵀ`` (negative control for the rotation convention)
   noframe  — frame constant removed
-  x±1/z±1  — 1 px (bin 1) shifted controls: a frame error of a pixel must show as a loss
+  x±1/y±1/z±1 — 1 px (bin 1) shifted controls: a frame error of a pixel must show as a loss
+
+The tomograms must be the ones the poses belong to: a reconstruction made after a later tilt-series
+refinement (or with local alignments the poses never saw) displaces particles by pixels and costs
+resolution without any other symptom.
 
     STOPGAP_BACKEND=cupy python examples/relion_average.py --star run_data.star \
         --tomograms tomograms.star --mat snapshot.mat --tomo-dir <cache> \
@@ -27,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -37,6 +46,7 @@ import numpy as np
 VARIANTS = {
     "main": ((0, 0, 0), False), "T": ((0, 0, 0), True), "noframe": (None, False),
     "x+1": ((1, 0, 0), False), "x-1": ((-1, 0, 0), False),
+    "y+1": ((0, 1, 0), False), "y-1": ((0, -1, 0), False),
     "z+1": ((0, 0, 1), False), "z-1": ((0, 0, -1), False),
 }
 
@@ -74,6 +84,48 @@ def first_below(f, thr, n, px):
         if f[k] < thr:
             return n * px / k
     return 2 * px
+
+
+def downward_crossings(f, thr, n, px):
+    """Resolution (Å) of every shell where the curve goes from >= thr to < thr."""
+    return [n * px / k for k in range(1, len(f)) if f[k] < thr <= f[k - 1]]
+
+
+def lowpass(v, res, px):
+    """Raised-cosine low-pass centred on ``res`` Å, two shells wide each side."""
+    n = v.shape[0]
+    k = np.fft.fftfreq(n) * n
+    r = np.sqrt(k[:, None, None] ** 2 + k[None, :, None] ** 2 + k[None, None, :] ** 2)
+    t = np.clip((r - (n * px / res - 2)) / 4, 0, 1)
+    return np.fft.ifftn(np.fft.fftn(v) * (0.5 + 0.5 * np.cos(np.pi * t))).real.astype(np.float32)
+
+
+def place(p, tomo_bin, out_bin):
+    """1-based bin-1 positions → (integer box centre, remainder), tomogram px, and the crop factor."""
+    if out_bin % tomo_bin:
+        raise ValueError("--bin must be a multiple of --tomo-bin")
+    q = np.asarray(p, float) / tomo_bin
+    centre = np.floor(q).astype(np.int64)
+    return centre, q - centre, out_bin // tomo_bin
+
+
+def checkpoint_key(path, centres, box_in, box_out, dtype):
+    """Identity of one tomogram's boxes: the file (name, size, mtime), the centres and the geometry."""
+    st = os.stat(path)
+    h = hashlib.sha256(np.ascontiguousarray(centres, dtype=np.int64).tobytes())
+    h.update(repr((os.path.abspath(path), st.st_size, st.st_mtime_ns, box_in, box_out,
+                   np.dtype(dtype).name)).encode())
+    return h.hexdigest()[:16]
+
+
+def save_boxes(fname, boxes):
+    """Write atomically: a killed run leaves a .part file, never a short checkpoint."""
+    part = f"{fname}.part"
+    with open(part, "wb") as fh:
+        np.save(fh, np.stack([np.asarray(b) for b in boxes]))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(part, fname)
 
 
 def cc(a, b, m):
@@ -114,7 +166,11 @@ def main():
     ap.add_argument("--mat", required=True, help="the emClarity snapshot the RELION set came from")
     ap.add_argument("--tomo-dir", default=None, help="dir of the snapshot's bin-1 reconstructions")
     ap.add_argument("--tomo-pattern", default="{tomo}_bin1.rec")
-    ap.add_argument("--bin", type=int, default=2)
+    ap.add_argument("--bin", type=int, default=2, help="binning of the average (output pixel = px * bin)")
+    ap.add_argument("--tomo-bin", type=int, default=1,
+                    help="binning of the tomograms read (emClarity cache <ts>_1_bin<N>.rec). Positions map "
+                    "as p / tomo_bin, emClarity's own convention (BH_isWindowValid: window on floor, shift = "
+                    "the remainder); boxes are Fourier-cropped by bin / tomo_bin")
     ap.add_argument("--box", type=int, default=128, help="output box (at --bin)")
     ap.add_argument("--frame-csv", default=None, help="poses already on emClarity's frame (constant only)")
     ap.add_argument("--frame-json", default=None, help="{tomogram: [dx, dy, dz]} bin-1 px")
@@ -129,9 +185,15 @@ def main():
                     "converted back to float32 before any arithmetic)")
     ap.add_argument("--window", type=int, default=None, help="planes held by the extractor "
                     "(default box*bin + 128; minimum box*bin)")
+    ap.add_argument("--checkpoint", default=None, metavar="DIR",
+                    help="keep each tomogram's boxes here and reuse them if the run is repeated "
+                    "(same file, positions and box); needs room for all boxes; not deleted")
     ap.add_argument("--plan-only", action="store_true", help="mapping + frame report, no extraction")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--cc-lowpass", type=float, default=15.0, help="low-pass before the correlation, Å")
     a = ap.parse_args()
+    if a.bin % a.tomo_bin:
+        ap.error("--bin must be a multiple of --tomo-bin")
     os.makedirs(a.out, exist_ok=True)
     rep = []
 
@@ -212,9 +274,8 @@ def main():
     say(f"- backend: {backend.info()}")
 
     p = np.array([p0[i] + frame[t] for i, t in enumerate(tomos)])
-    centre = np.floor(p).astype(np.int64)
-    resid = p - centre                                     # bin-1 px, in [0, 1)
-    box_in = a.box * a.bin
+    centre, resid, crop = place(p, a.tomo_bin, a.bin)       # tomogram px
+    box_in = a.box * crop
 
     tilts = emc.read_tilt_angles(a.mat)
     tl = tilts[sorted(tilts)[0]]
@@ -260,8 +321,18 @@ def main():
         idx = [i for i in keep if tomos[i] == t]
         path = os.path.join(a.tomo_dir, a.tomo_pattern.format(tomo=t))
         say(f"- extracting {len(idx)} boxes {box_in}³ → {a.box}³ from `{os.path.basename(path)}`")
-        boxes = extract_streamed(path, centre[idx], box_in, a.box, window=a.window, log=print,
-                                 out_dtype=np.dtype(a.store_dtype))
+        ck = None
+        if a.checkpoint:
+            os.makedirs(a.checkpoint, exist_ok=True)
+            ck = os.path.join(a.checkpoint, f"{t}_{checkpoint_key(path, centre[idx], box_in, a.box, a.store_dtype)}.npy")
+        if ck and os.path.exists(ck):
+            boxes = np.load(ck)
+            say(f"  - reused `{os.path.basename(ck)}`")
+        else:
+            boxes = extract_streamed(path, centre[idx], box_in, a.box, window=a.window, log=print,
+                                     out_dtype=np.dtype(a.store_dtype))
+            if ck:
+                save_boxes(ck, boxes)
         for i, b in zip(idx, boxes):
             subs[i + 1] = b
         backend.free_pool()
@@ -271,19 +342,22 @@ def main():
     if a.relion_halves:
         h1, h2 = (read_mrc(f) for f in a.relion_halves.split(","))
         rel = (tn(h1), tn(h2))
+        rel_lp = tuple(lowpass(h, a.cc_lowpass, apix) for h in rel)
         f_rel = shell_fsc(rel[0] * mask_np, rel[1] * mask_np)
         say(f"- RELION halves, this FSC: 0.143 at {first_below(f_rel, 0.143, B, apix):.1f} Å, "
             f"0.5 at {first_below(f_rel, 0.5, B, apix):.1f} Å")
     say("")
-    say("| variant | N (A/B) | FSC 0.5 | FSC 0.143 | phase-rand. 0.143 | CC vs RELION (mask) | cross-FSC 0.5 vs RELION | s |")
-    say("|---|---|---|---|---|---|---|---|")
+    say("| variant | N (A/B) | FSC 0.5 | FSC 0.143 | phase-rand. 0.143 "
+        f"| CC with RELION's opposite half, {a.cc_lowpass:g} Å low-pass (A, B) "
+        "| cross-FSC with it, all 0.5 crossings (A; B) | all 0.143 crossings (A; B) | s |")
+    say("|---|---|---|---|---|---|---|---|---|")
     results = {}
     for v in a.variants.split(","):
         delta, transpose = VARIANTS[v]
         src = motl_T if transpose else motl
         mv = {f: np.asarray(src[f])[keep] for f in src}
         dd = np.array([-frame[tomos[i]] if delta is None else np.asarray(delta, float) for i in keep])
-        sh = (resid[keep] + dd) / a.bin
+        sh = resid[keep] / crop + dd / a.bin                # output px; controls are in bin-1 px
         mv["x_shift"], mv["y_shift"], mv["z_shift"] = sh[:, 0], sh[:, 1], sh[:, 2]
         mv["subtomo_num"] = np.array([i + 1 for i in keep], dtype=float)
         t1 = time.perf_counter()
@@ -296,18 +370,33 @@ def main():
         write_mrc(os.path.join(a.out, f"avg_{v}_half2.mrc"), avg["ref_B"])
         line = (f"| {v} | {avg['counts']['A']}/{avg['counts']['B']} | {first_below(f, 0.5, B, apix):.1f} Å "
                 f"| {first_below(f, 0.143, B, apix):.1f} Å | {pr143} ")
+        cross = {}
         if rel is not None:
-            mine, theirs = hA + hB, rel[0] + rel[1]
-            xf = shell_fsc(mine * mask_np, theirs * mask_np)
-            line += f"| {cc(mine, theirs, mask_np):+.3f} | {first_below(xf, 0.5, B, apix):.1f} Å "
+            xf = {h: shell_fsc(mine * mask_np, rel[o] * mask_np) for h, mine, o in (("A", hA, 1), ("B", hB, 0))}
+            ccs = [cc(lowpass(mine, a.cc_lowpass, apix), rel_lp[o], mask_np) for mine, o in ((hA, 1), (hB, 0))]
+            cols = ["; ".join(", ".join(f"{x:.1f}" for x in downward_crossings(xf[h], thr, B, apix)) or "none"
+                              for h in "AB") for thr in (0.5, 0.143)]
+            line += f"| {ccs[0]:+.3f}, {ccs[1]:+.3f} | {cols[0]} Å | {cols[1]} Å "
+            cross = {"cross_fsc": {h: xf[h].tolist() for h in xf}, "cc_opposite_half": ccs}
         else:
-            line += "| – | – "
+            line += "| – | – | – "
         line += f"| {time.perf_counter() - t1:.0f} |"
         say(line)
-        results[v] = {"fsc": f.tolist(), "counts": avg["counts"]}
+        results[v] = {"fsc": f.tolist(), "counts": avg["counts"], **cross}
         backend.free_pool()
+    doc = {"apix": apix, "box": B, "variants": results}
+    if rel is not None:
+        doc["relion_fsc"] = f_rel.tolist()
+        first = next(iter(results), None)
+        if first:
+            say("")
+            say(f"Per shell, `{first}` (Å: own half-map FSC / RELION's / cross A / cross B):")
+            say("")
+            xa, xb = (results[first]["cross_fsc"][h] for h in "AB")
+            say(", ".join(f"{B * apix / k:.1f}: {results[first]['fsc'][k]:.3f} / {f_rel[k]:.3f} / {xa[k]:.3f} / {xb[k]:.3f}"
+                          for k in range(1, B // 2 + 1)))
     with open(os.path.join(a.out, "fsc.json"), "w") as fh:
-        json.dump({"apix": apix, "box": B, "variants": results}, fh)
+        json.dump(doc, fh)
     open(os.path.join(a.out, "report.md"), "w").write("\n".join(rep) + "\n")
 
 
