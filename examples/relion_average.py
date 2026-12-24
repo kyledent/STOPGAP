@@ -51,6 +51,39 @@ VARIANTS = {
 }
 
 
+def parse_variant(name):
+    """``VARIANTS`` entry, or ``dX_Y_Z``: an extra offset in bin-1 px (e.g. ``d0.5_0.5_0``)."""
+    if name in VARIANTS:
+        return VARIANTS[name]
+    if name.startswith("d") and name.count("_") == 2:
+        return tuple(float(v) for v in name[1:].split("_")), False
+    raise ValueError(f"unknown variant {name!r}")
+
+
+def parse_configs(text, variants):
+    """``ss2+ft20:main,x+1;noexp`` → ``[(name, options, variants)]``.
+
+    Options: ``ssN`` supersampling, ``ftN`` Fourier-weight dynamic range, ``noexp`` CTF^2 weight without
+    exposure, ``wedge`` binary wedge even with --ctf-star. ``base`` changes nothing.
+    """
+    out = []
+    for item in (text or "base").split(";"):
+        name, _, vs = item.partition(":")
+        opt = {"ss": 1.0, "ft": 1000.0, "weight": "default"}
+        for o in name.split("+"):
+            if o in ("noexp", "wedge"):
+                opt["weight"] = o
+            elif o[:2] in ("ss", "ft") and o[2:]:
+                opt[o[:2]] = float(o[2:])
+            elif o != "base":
+                raise ValueError(f"unknown averaging option {o!r}")
+        vs = (vs or variants).split(",")
+        for v in vs:
+            parse_variant(v)
+        out.append((name, opt, vs))
+    return out
+
+
 class Float32View(dict):
     """Boxes stored in a compact dtype, handed to the averaging as float32."""
 
@@ -175,6 +208,9 @@ def main():
     ap.add_argument("--frame-csv", default=None, help="poses already on emClarity's frame (constant only)")
     ap.add_argument("--frame-json", default=None, help="{tomogram: [dx, dy, dz]} bin-1 px")
     ap.add_argument("--variants", default=",".join(VARIANTS))
+    ap.add_argument("--configs", default=None, metavar="C[:V,..][;C..]",
+                    help="average the same boxes with several settings, e.g. 'base;ss2:main;ft20:main,x+1' "
+                    "(see parse_configs)")
     ap.add_argument("--symmetry", default="C6")
     ap.add_argument("--mask-radius", type=float, default=110.0, help="Å")
     ap.add_argument("--edge", type=float, default=20.0, help="Å")
@@ -198,6 +234,12 @@ def main():
     a = ap.parse_args()
     if a.bin % a.tomo_bin:
         ap.error("--bin must be a multiple of --tomo-bin")
+    try:
+        configs = parse_configs(a.configs, a.variants)
+    except ValueError as e:
+        ap.error(str(e))
+    if any(o["weight"] == "noexp" for _, o, _ in configs) and not a.ctf_star:
+        ap.error("noexp needs --ctf-star")
     os.makedirs(a.out, exist_ok=True)
     rep = []
 
@@ -273,6 +315,7 @@ def main():
     from stopgap_py.filters.ctf import generate_ctf2_weight
     from stopgap_py.filters.edge import cube_mask
     from stopgap_py.filters.wedge import generate_wedge_slices
+    from stopgap_py.geom.symmetry import symmetrize_volume
     from stopgap_py.io.mrc import read_mrc, write_mrc
     from stopgap_py.subtomo.driver import average_iteration
     from stopgap_py.subtomo.fsc import phase_randomized_fsc
@@ -287,24 +330,29 @@ def main():
     tl = tilts[sorted(tilts)[0]]
     B = a.box
     ones = xp.ones((B,) * 3, dtype=backend.FLOAT)
-    rfilt = generate_wedge_slices(B, list(tl), shift=False)["bin_wedge"]
+    weights = {"wedge": generate_wedge_slices(B, list(tl), shift=False)["bin_wedge"]}
+    weights["default"] = weights["wedge"]
     cube = cube_mask(B, 3)
     apix = px * a.bin
     if a.ctf_star:
         # tomograms of CTF-multiplied, exposure-filtered tilts: divide the average by CTF^2 * exposure
         num = {t: int(motl["tomo_num"][i]) for i, t in enumerate(tomos)}
-        rfilt = {}
+        weights["default"], weights["noexp"] = {}, {}
         for t in sorted(num):
             k = rl.read_tilt_ctf(a.ctf_star, t)
-            rfilt[num[t]] = generate_ctf2_weight(B, k["tilt"], k["defocus_um"], k["exposure"], apix,
-                                                 k["amp"], k["cs"], k["voltage"])
+            for w, dose in (("default", k["exposure"]), ("noexp", 0 * k["exposure"])):
+                if w == "default" or any(o["weight"] == w for _, o, _ in configs):
+                    weights[w][num[t]] = generate_ctf2_weight(B, k["tilt"], k["defocus_um"], dose, apix,
+                                                              k["amp"], k["cs"], k["voltage"])
             say(f"- CTF² weight for {t}: {len(k['tilt'])} tilts, mean defocus {np.mean(k['defocus_um']):.2f} µm")
     mask_np = soft_sphere(B, a.mask_radius / apix, a.edge / apix)
     mask = xp.asarray(mask_np)
 
-    def score(mv, subs_):
-        avg = average_iteration(mv, subs_, mask, ones, rfilt, ones, cube, ones,
-                                fthresh=1000.0, symmetry=a.symmetry)
+    def score(mv, subs_, opt):
+        avg = average_iteration(mv, subs_, mask, ones, weights[opt["weight"]], ones, cube, ones,
+                                fthresh=opt["ft"], symmetry=a.symmetry, supersample=opt["ss"])
+        for h in ("ref_A", "ref_B"):                       # average_iteration returns them unsymmetrised
+            avg[h] = symmetrize_volume(avg[h], a.symmetry)
         hA, hB = tn(avg["ref_A"]), tn(avg["ref_B"])
         f = shell_fsc(hA * mask_np, hB * mask_np)
         k8 = next((k for k in range(1, len(f)) if f[k] < 0.8), 5)
@@ -322,7 +370,8 @@ def main():
     mv = {f: np.asarray(motl[f])[:4] for f in motl}
     mv["subtomo_num"] = np.arange(1, 5, dtype=float)
     mv["halfset"] = np.array(["A", "B", "A", "B"], dtype=object)
-    _, _, _, _, pr = score(mv, fake)
+    for _, opt, _ in configs:
+        pr = score(mv, fake, opt)[-1]
     say(f"- pre-flight on synthetic boxes OK (phase-randomised FSC: {pr})")
     del fake
     backend.free_pool()
@@ -364,8 +413,8 @@ def main():
         "| cross-FSC with it, all 0.5 crossings (A; B) | all 0.143 crossings (A; B) | s |")
     say("|---|---|---|---|---|---|---|---|---|")
     results = {}
-    for v in a.variants.split(","):
-        delta, transpose = VARIANTS[v]
+    for v, vname, opt in ((x if c == "base" else f"{c}:{x}", x, o) for c, o, xs in configs for x in xs):
+        delta, transpose = parse_variant(vname)
         src = motl_T if transpose else motl
         mv = {f: np.asarray(src[f])[keep] for f in src}
         dd = np.array([-frame[tomos[i]] if delta is None else np.asarray(delta, float) for i in keep])
@@ -374,12 +423,12 @@ def main():
         mv["subtomo_num"] = np.array([i + 1 for i in keep], dtype=float)
         t1 = time.perf_counter()
         try:
-            avg, hA, hB, f, pr143 = score(mv, subs)
+            avg, hA, hB, f, pr143 = score(mv, subs, opt)
         except Exception as e:
             say(f"| {v} | FAILED: {type(e).__name__}: {e} |")
             continue
-        write_mrc(os.path.join(a.out, f"avg_{v}_half1.mrc"), avg["ref_A"], pixel_size=apix)
-        write_mrc(os.path.join(a.out, f"avg_{v}_half2.mrc"), avg["ref_B"], pixel_size=apix)
+        write_mrc(os.path.join(a.out, f"avg_{v.replace(':', '_')}_half1.mrc"), avg["ref_A"], pixel_size=apix)
+        write_mrc(os.path.join(a.out, f"avg_{v.replace(':', '_')}_half2.mrc"), avg["ref_B"], pixel_size=apix)
         line = (f"| {v} | {avg['counts']['A']}/{avg['counts']['B']} | {first_below(f, 0.5, B, apix):.1f} Å "
                 f"| {first_below(f, 0.143, B, apix):.1f} Å | {pr143} ")
         cross = {}

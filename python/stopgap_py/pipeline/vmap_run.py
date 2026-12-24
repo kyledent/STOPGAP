@@ -9,6 +9,7 @@ Wiener-reweight the sum and write the variance map. Resumable via ``completed_vm
 from __future__ import annotations
 
 from .. import backend
+from ..geom.symmetry import symmetrize_volume
 from ..io.mrc import read_mrc, write_mrc
 from ..io.motl import read_motl
 from ..io.params import JobLedger
@@ -31,7 +32,8 @@ def run_vmap(param_path, paths, filters=None, block=VMAP_BLOCK):
         row = led.rows[idx]
         pth = paths(row)
         motl = read_motl(pth["motl_in"])
-        ref_ft = xp.fft.fftn(read_mrc(pth["ref"], xp_out=True))
+        # averages are written unsymmetrised; vmap_load_references.m symmetrises on load
+        ref_ft = xp.fft.fftn(symmetrize_volume(read_mrc(pth["ref"], xp_out=True), str(row.get("symmetry", "C1"))))
         mask = read_mrc(pth["mask"], xp_out=True)
         box = int(mask.shape[0])
         subtomos = {int(sn): read_mrc(pth["subtomo"](int(sn)), xp_out=True)

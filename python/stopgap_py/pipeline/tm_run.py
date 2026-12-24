@@ -14,6 +14,7 @@ import numpy as np
 
 from .. import backend
 from ..extract.extract_particles import extract_particles
+from ..geom.symmetry import symmetrize_volume
 from ..io.mrc import read_mrc, write_mrc
 from ..io.motl import write_motl
 from ..io.params import JobLedger
@@ -45,7 +46,8 @@ def run_tm(param_path, paths, filters=None, block=TM_BLOCK):
         pth = paths(row)
 
         tomo = read_mrc(pth["tomogram"], xp_out=True)
-        template = read_mrc(pth["template"], xp_out=True)
+        # refresh_templates.m symmetrises the template on load
+        template = symmetrize_volume(read_mrc(pth["template"], xp_out=True), str(row.get("symmetry", "C1")))
         mask = read_mrc(pth["mask"], xp_out=True)
         anglist = pth["anglist"]
         if isinstance(anglist, str):

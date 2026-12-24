@@ -45,6 +45,7 @@ def main():
     from stopgap_py.io.emclarity import read_subtomometa, geometry_to_motl, read_tilt_angles
     from stopgap_py.filters.wedge import generate_wedge_slices
     from stopgap_py.extract.extract import extract_subtomo
+    from stopgap_py.geom.symmetry import symmetrize_volume
     from stopgap_py.subtomo.driver import average_iteration
     from stopgap_py.filters.bandpass import bandpass_3d
     from stopgap_py.constants import MOTL_FIELDS
@@ -110,6 +111,8 @@ def main():
                             fthresh=1000.0, symmetry=args.symmetry)
     print(f"averaged in {time.perf_counter() - t:.0f}s  (counts {avg['counts']})")
 
+    for k in ("ref_A", "ref_B", "fom"):                    # average_iteration returns them unsymmetrised
+        avg[k] = symmetrize_volume(avg[k], args.symmetry)
     tag = "T" if args.transpose else "D"
     write_mrc(os.path.join(args.out, f"emc_avg_{tag}_fom.mrc"), avg["fom"])
     write_mrc(os.path.join(args.out, f"emc_avg_{tag}_A.mrc"), avg["ref_A"])

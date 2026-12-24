@@ -10,8 +10,10 @@ from stopgap_py import backend
 from stopgap_py.constants import MOTL_FIELDS
 from stopgap_py.filters.ctf import ctf_1d, generate_ctf2_weight
 from stopgap_py.filters.edge import cube_mask
+from stopgap_py.geom.euler import euler2matrix
 from stopgap_py.io.relion import read_tilt_ctf
 from stopgap_py.pipeline.subtomo_run import _default_filters
+from stopgap_py.subtomo.average import fourier_resize
 from stopgap_py.subtomo.driver import average_iteration
 
 N, APIX, TILTS = 48, 6.0, np.arange(-60.0, 61.0, 6.0)
@@ -114,3 +116,48 @@ _rlnMicrographPreExposure #5
     assert (k["voltage"], k["cs"], k["amp"]) == (300.0, 2.7, 0.1)
     assert k["tilt"].tolist() == [-3.0, 0.0] and k["exposure"].tolist() == [6.0, 0.0]
     np.testing.assert_allclose(k["defocus_um"], [3.0, 2.1])
+
+
+def test_fourier_resize_round_trip_and_centre():
+    v = np.random.default_rng(0).standard_normal((16, 16, 16)).astype(np.float32)
+    up = fourier_resize(backend.asarray(v), 32)
+    F = np.fft.fftn(v)                                   # the Nyquist planes are one-sided: compare without them
+    F[8], F[:, 8], F[:, :, 8] = 0, 0, 0
+    w = np.fft.ifftn(F).real.astype(np.float32)
+    up = tn(fourier_resize(backend.asarray(w), 32))
+    np.testing.assert_allclose(up[::2, ::2, ::2], w, atol=1e-5)      # same samples, index 8 -> 16
+    np.testing.assert_allclose(tn(fourier_resize(backend.asarray(up), 16)), w, atol=1e-5)
+
+
+def test_supersampling_reduces_the_interpolation_loss():
+    """Particles posed exactly, so what is lost is the averaging's own interpolation: compare with theory."""
+    rng, ax = np.random.default_rng(3), np.arange(N) - N // 2
+    g = np.stack(np.meshgrid(ax, ax, ax, indexing="ij"), -1).astype(float)
+    pts, sig = rng.uniform(-11, 11, (25, 3)), 1.1
+    blobs = lambda c: sum(np.exp(-((g - p) ** 2).sum(-1) / (2 * sig * sig)) for p in c).astype(np.float32)
+    truth, n = blobs(pts), 12
+    motl = {f: np.zeros(n, dtype=object if f == "halfset" else float) for f in MOTL_FIELDS}
+    motl["motl_idx"] = motl["subtomo_num"] = np.arange(1.0, n + 1)
+    motl["halfset"] = np.array(["A", "B"] * (n // 2), dtype=object)
+    subs = {}
+    for i in range(n):
+        phi, psi, the = rng.uniform(0, 360), rng.uniform(0, 360), rng.uniform(0, 180)
+        shift = rng.uniform(-0.5, 0.5, 3)
+        motl["phi"][i], motl["psi"][i], motl["the"][i] = phi, psi, the
+        motl["x_shift"][i], motl["y_shift"][i], motl["z_shift"][i] = shift
+        subs[i + 1] = backend.asarray(blobs(pts @ np.asarray(euler2matrix(phi, psi, the)).T + shift))
+    r = np.sqrt((g ** 2).sum(-1))
+    mask = (0.5 * (1 + np.cos(np.pi * np.clip((r - 17) / 5, 0, 1)))).astype(np.float32)
+    ones = backend.asarray(np.ones((N,) * 3, np.float32))
+    amp = {}
+    for ss in (1, 2):
+        ref = tn(average_iteration(motl, subs, backend.asarray(mask), ones, ones, ones, cube_mask(N, 3), ones,
+                                   fthresh=1e5, supersample=ss)["ref_A"])
+        f, a = _shell_fsc(ref * mask, truth * mask)
+        assert f[1:14].min() > 0.98                       # poses are right: same frame at both samplings
+        amp[ss] = a[14] / a[3]                            # high-frequency amplitude kept, 1 = no loss
+    # trilinear sampling at random sub-voxel positions multiplies by sinc^2 along each axis, about
+    # exp(-pi^2 f^2 / 3) at f cycles per voxel of the grid used: 0.77 here, 0.93 on the doubled grid
+    for ss in (1, 2):
+        expect = np.exp(-np.pi ** 2 / 3 * (14 ** 2 - 3 ** 2) / (N * ss) ** 2)
+        assert abs(amp[ss] - expect) < 0.02, (ss, amp[ss], expect)

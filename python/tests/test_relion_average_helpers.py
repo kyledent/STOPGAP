@@ -29,6 +29,17 @@ def test_place_recovers_the_position(tomo_bin, out_bin):
     assert crop * tomo_bin == out_bin
 
 
+def test_configs_and_offset_variants():
+    assert ra.parse_configs(None, "main,T") == [("base", {"ss": 1.0, "ft": 1000.0, "weight": "default"}, ["main", "T"])]
+    c = ra.parse_configs("ss2+ft20:main,d0.5_-1_0;noexp", "main")
+    assert c[0][1] == {"ss": 2.0, "ft": 20.0, "weight": "default"} and c[0][2] == ["main", "d0.5_-1_0"]
+    assert c[1] == ("noexp", {"ss": 1.0, "ft": 1000.0, "weight": "noexp"}, ["main"])
+    assert ra.parse_variant("d0.5_-1_0") == ((0.5, -1.0, 0.0), False)
+    for bad in ("sharp", "ss2:nowhere"):
+        with pytest.raises(ValueError):
+            ra.parse_configs(bad, "main")
+
+
 def test_place_rejects_a_non_multiple():
     with pytest.raises(ValueError):
         ra.place(np.zeros((1, 3)), 2, 3)

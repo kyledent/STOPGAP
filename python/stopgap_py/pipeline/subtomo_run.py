@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from .. import backend
 from ..filters.edge import cube_mask
+from ..geom.symmetry import symmetrize_volume
 from ..io.mrc import read_mrc, write_mrc
 from ..io.motl import read_motl, write_motl
 from ..io.params import JobLedger
@@ -36,6 +37,12 @@ def _default_filters(box):
     ones = xp.ones((box, box, box), dtype=backend.FLOAT)
     return {"pfilt": ones, "rfilt": ones, "bpf": ones, "lpf_sphere": ones,
             "cube_mask": cube_mask(box, 3)}
+
+
+def _load_reference(path, symmetry):
+    """Read a half map and apply the point group, as ``load_subtomo_references.m`` does: averages are
+    written unsymmetrised, so every reader has to symmetrise them."""
+    return symmetrize_volume(read_mrc(path, xp_out=True), symmetry)
 
 
 def run_subtomo(param_path, paths, filters=None, block=SUBTOMO_BLOCK):
@@ -69,8 +76,8 @@ def run_subtomo(param_path, paths, filters=None, block=SUBTOMO_BLOCK):
         symmetry = str(row.get("symmetry", "C1"))
 
         if subtype == "singleref":
-            ref_a = read_mrc(pth["ref_a"], xp_out=True)
-            ref_b = read_mrc(pth.get("ref_b", pth["ref_a"]), xp_out=True)
+            ref_a = _load_reference(pth["ref_a"], symmetry)
+            ref_b = _load_reference(pth.get("ref_b", pth["ref_a"]), symmetry)
             new_motl = align_iteration(
                 motl, subtomos, {"A": ref_a, "B": ref_b}, mask, ccmask,
                 filt["rfilt"], filt["pfilt"], filt["bpf"], *ang, box) if do_align else motl
@@ -91,8 +98,7 @@ def run_subtomo(param_path, paths, filters=None, block=SUBTOMO_BLOCK):
             while os.path.exists(pth["class_ref_in"](c, "A")):
                 classes.add(c); c += 1
             classes = sorted(classes)
-            class_refs = {c: {"A": read_mrc(pth["class_ref_in"](c, "A"), xp_out=True),
-                              "B": read_mrc(pth["class_ref_in"](c, "B"), xp_out=True)}
+            class_refs = {c: {h: _load_reference(pth["class_ref_in"](c, h), symmetry) for h in "AB"}
                           for c in classes}
             new_motl = align_iteration_multi(
                 motl, subtomos, class_refs, mask, ccmask, filt["rfilt"], filt["pfilt"],

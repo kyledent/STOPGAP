@@ -22,7 +22,7 @@ from .align import (align_subtomo_to_bank, align_subtomo_to_bank_batched,
                     best_orientation_fast, best_orientation_fast_batched,
                     build_reference_bank, build_reference_bank_stacked, prepare_subtomo)
 from .angles import calculate_cone_angle_list, compose_search_eulers
-from .average import accumulate_particle, apply_fom_weighting, fourier_reweight
+from .average import accumulate_particle, fourier_resize, apply_fom_weighting, fourier_reweight
 from .fsc import fsc as fsc_curve_fn
 
 
@@ -80,7 +80,7 @@ def align_iteration(allmotl, subtomos, refs, mask, ccmask, rfilt, pfilt, bpf,
 
 def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
                       cube_mask, lpf_bandpass, fthresh, symmetry="C1",
-                      score_thresh=0.0):
+                      score_thresh=0.0, supersample=1):
     """Gold-standard averaging iteration → dict(ref_A, ref_B, fom, fsc).
 
     Chains the validated averaging pieces: per-particle accumulation into the reference
@@ -91,10 +91,14 @@ def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
 
     ``rfilt`` is one weight for every particle, or ``{tomo_num: weight}`` when tomograms differ
     in tilt range, defocus or exposure (STOPGAP rebuilds it per tomogram from the wedge list).
+    ``ref_A``/``ref_B``/``fom`` come back **unsymmetrised**, as STOPGAP writes them: ``symmetry`` is used
+    for the FSC only. Symmetrise them before aligning to them or comparing them with a symmetric map.
+    ``supersample`` (STOPGAP's ``avg_ss``) sums on a finer grid and Fourier-crops the sum.
     """
     xp = backend.xp
     box = mask.shape
-    sums = {h: xp.zeros(box, dtype=backend.FLOAT) for h in ("A", "B")}
+    fine = tuple(int(round(b * supersample)) for b in box)
+    sums = {h: xp.zeros(fine, dtype=backend.FLOAT) for h in ("A", "B")}
     wsums = {h: xp.zeros(box, dtype=backend.FLOAT) for h in ("A", "B")}
     counts = {"A": 0, "B": 0}
 
@@ -109,7 +113,8 @@ def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
         euler = (allmotl["phi"][i], allmotl["psi"][i], allmotl["the"][i])
         aligned, rot_wfilt = accumulate_particle(
             subtomos[int(allmotl["subtomo_num"][i])], shift, euler, pfilt, lpf_sphere,
-            rfilt[int(allmotl["tomo_num"][i])] if isinstance(rfilt, dict) else rfilt)
+            rfilt[int(allmotl["tomo_num"][i])] if isinstance(rfilt, dict) else rfilt,
+            supersample)
         sums[h] = sums[h] + aligned
         wsums[h] = wsums[h] + rot_wfilt
         counts[h] += 1
@@ -119,7 +124,7 @@ def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
         if counts[h] == 0:
             refs[h] = xp.zeros(box, dtype=backend.FLOAT)
             continue
-        ref = sums[h] / counts[h]
+        ref = fourier_resize(sums[h] / counts[h], box[0])
         wfilt = wsums[h] / counts[h]
         refs[h] = fourier_reweight(ref, wfilt, cube_mask, lpf_bandpass, fthresh)
 

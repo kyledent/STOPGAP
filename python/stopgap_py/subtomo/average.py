@@ -26,14 +26,39 @@ def _znorm(v, xp):
     return (v - v.mean()) / v.std(ddof=1)          # MATLAB std -> N-1
 
 
-def accumulate_particle(subtomo, shift, euler, pfilt, lpf, rfilt):
+def fourier_resize(vol, n_out):
+    """Resample a cubic volume to ``n_out`` by padding or cropping its transform, values kept.
+
+    ``sg_fourier_rescale_volume`` / ``fourier_crop_volume``; index ``n//2`` stays the centre.
+    """
+    xp = backend.xp
+    n_in = int(vol.shape[0])
+    if n_out == n_in:
+        return vol
+    F = xp.fft.fftshift(xp.fft.fftn(vol))
+    k, lo = min(n_in, n_out), abs(n_in // 2 - n_out // 2)
+    cut = (slice(lo, lo + k),) * 3
+    if n_out > n_in:
+        G = xp.zeros((n_out,) * 3, dtype=F.dtype)
+        G[cut] = F
+    else:
+        G = F[cut]
+    out = xp.fft.ifftn(xp.fft.ifftshift(G)).real * (float(n_out) / n_in) ** 3
+    return out.astype(backend.FLOAT)
+
+
+def accumulate_particle(subtomo, shift, euler, pfilt, lpf, rfilt, supersample=1):
     """Per-particle averaging contribution → (aligned_subtomo, rotated_wfilt).
 
-    Faithful to the inner loop of ``parallel_average.m`` (no supersampling): filter the
+    Faithful to the inner loop of ``parallel_average.m``: filter the
     subtomo (``ifftshift(pfilt*lpf)``), z-normalize, bring it into the reference frame
     (``shift[-x,-y,-z]`` **then** rotate ``[-psi,-phi,-the]``), renormalize; and rotate the
     reference filter ``rfilt`` by the same ``[-psi,-phi,-the]`` for the weight accumulator.
     ``pfilt``/``lpf``/``rfilt`` are in the centred layout.
+
+    ``supersample`` = STOPGAP's ``avg_ss``: the subtomogram is shifted and rotated on a grid that
+    much finer, so linear interpolation costs less at high frequency, and is returned on that
+    grid. The weight has the same Fourier sampling at either size, so it stays at the box size.
     """
     xp = backend.xp
     subtomo = xp.asarray(subtomo, dtype=backend.FLOAT)
@@ -44,6 +69,9 @@ def accumulate_particle(subtomo, shift, euler, pfilt, lpf, rfilt):
     phi, psi, the = (float(v) for v in euler)
 
     sub = xp.real(xp.fft.ifftn(xp.fft.fftn(subtomo) * xp.fft.ifftshift(pfilt * lpf)))
+    if supersample != 1:
+        sub = fourier_resize(sub, int(round(sub.shape[0] * supersample)))
+        x, y, z = x * supersample, y * supersample, z * supersample
     sub = _znorm(sub, xp)
     sub = rotate_vol(shift_vol(sub, [-x, -y, -z]), [-psi, -phi, -the])
     sub = _znorm(sub, xp)
