@@ -124,3 +124,33 @@ def generate_ctf_3d(boxsize, slice_idx, slice_weight, freq_array, crop_ctf, freq
     out = ctf_filt.reshape(shape, order="F")
     sw = backend.to_numpy(slice_weight).astype(np.float32)
     return backend.asarray((out * sw).astype(np.float32))
+
+
+def generate_ctf2_weight(boxsize, tilts, defocus, exposure, pixelsize, amp, cs, evk):
+    """Averaging weight for tomograms made from CTF-multiplied, exposure-filtered tilt images.
+
+    Such a tomogram holds ``signal * CTF**2 * E`` in each tilt's central slice, so an average is
+    restored by dividing by the accumulated ``CTF**2 * E`` rather than by the binary wedge: with
+    the wedge alone the low frequencies stay suppressed (CTF**2 is about 0.02 at 300 Å for a few
+    µm of defocus). Overlapping slices are averaged, as in the other STOPGAP slice filters.
+
+    ``defocus`` in µm (underfocus positive) and ``exposure`` in e/Å², one per tilt; ``pixelsize``
+    is that of the box. Returned in the centred layout, 0 outside the slices.
+    """
+    from .exposure import generate_exposure_filter
+    from .wedge import generate_wedge_slices
+
+    n = int(boxsize)
+    w = generate_wedge_slices(n, list(tilts), shift=False)
+    ax = (np.arange(n) - n // 2) / (n * pixelsize)
+    freq = np.sqrt(ax[:, None, None] ** 2 + ax[None, :, None] ** 2 + ax[None, None, :] ** 2)
+    freq_f = freq.astype(np.float32).ravel(order="F")
+    out = np.zeros(n ** 3, dtype=np.float32)
+    unit = np.ones((n,) * 3, dtype=np.float32)
+    for sidx, df, dose in zip(w["slice_idx"], defocus, exposure):
+        idx0 = np.asarray(sidx, dtype=np.int64) - 1
+        ctf = backend.to_numpy(ctf_1d(df, 0.0, amp, cs, evk, freq_f[idx0]))
+        e = backend.to_numpy(generate_exposure_filter(n, [sidx], unit, freq, [dose]))
+        out[idx0] += ctf ** 2 * e.ravel(order="F")[idx0]
+    out = out.reshape((n,) * 3, order="F") * backend.to_numpy(w["wedge_weight"])
+    return backend.asarray(out.astype(np.float32))

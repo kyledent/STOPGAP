@@ -11,6 +11,7 @@ resumes). Replaces STOPGAP's MPI + touch-file orchestration with a single-proces
 from __future__ import annotations
 
 from .. import backend
+from ..filters.edge import cube_mask
 from ..io.mrc import read_mrc, write_mrc
 from ..io.motl import read_motl, write_motl
 from ..io.params import JobLedger
@@ -30,14 +31,11 @@ def parse_mode(mode):
 
 
 def _default_filters(box):
-    """Simple filters when a job doesn't supply them (ones / sphere / taper)."""
+    """Simple filters when a job doesn't supply them (ones, and STOPGAP's edge taper)."""
     xp = backend.xp
     ones = xp.ones((box, box, box), dtype=backend.FLOAT)
-    ax = xp.arange(box, dtype=backend.FLOAT)
-    x, y, z = xp.meshgrid(ax, ax, ax, indexing="ij")
-    d = xp.sqrt((x - box // 2) ** 2 + (y - box // 2) ** 2 + (z - box // 2) ** 2)
-    cube = (0.5 * (1 + xp.cos(3.14159265 * xp.clip(d / (box // 2), 0, 1)))).astype(backend.FLOAT)
-    return {"pfilt": ones, "rfilt": ones, "bpf": ones, "lpf_sphere": ones, "cube_mask": cube}
+    return {"pfilt": ones, "rfilt": ones, "bpf": ones, "lpf_sphere": ones,
+            "cube_mask": cube_mask(box, 3)}
 
 
 def run_subtomo(param_path, paths, filters=None, block=SUBTOMO_BLOCK):

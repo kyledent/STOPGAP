@@ -188,6 +188,10 @@ def main():
     ap.add_argument("--checkpoint", default=None, metavar="DIR",
                     help="keep each tomogram's boxes here and reuse them if the run is repeated "
                     "(same file, positions and box); needs room for all boxes; not deleted")
+    ap.add_argument("--ctf-star", default=None, metavar="TOMOGRAMS.STAR",
+                    help="weight the average by CTF^2 and exposure per tomogram, from this file's per-tilt "
+                    "defocus and pre-exposure. Needed for emClarity's 'ctf 3d' tomograms, whose tilts are "
+                    "CTF-multiplied; without it only the binary wedge is divided out")
     ap.add_argument("--plan-only", action="store_true", help="mapping + frame report, no extraction")
     ap.add_argument("--out", required=True)
     ap.add_argument("--cc-lowpass", type=float, default=15.0, help="low-pass before the correlation, Å")
@@ -266,6 +270,8 @@ def main():
 
     from stopgap_py import backend
     from stopgap_py.extract.stream import extract_streamed
+    from stopgap_py.filters.ctf import generate_ctf2_weight
+    from stopgap_py.filters.edge import cube_mask
     from stopgap_py.filters.wedge import generate_wedge_slices
     from stopgap_py.io.mrc import read_mrc, write_mrc
     from stopgap_py.subtomo.driver import average_iteration
@@ -282,11 +288,17 @@ def main():
     B = a.box
     ones = xp.ones((B,) * 3, dtype=backend.FLOAT)
     rfilt = generate_wedge_slices(B, list(tl), shift=False)["bin_wedge"]
-    ax = xp.arange(B, dtype=backend.FLOAT) - B // 2
-    X, Y, Z = xp.meshgrid(ax, ax, ax, indexing="ij")
-    d = xp.sqrt(X * X + Y * Y + Z * Z)
-    cube = (0.5 * (1 + xp.cos(np.pi * xp.clip(d / (B // 2), 0, 1)))).astype(backend.FLOAT)
+    cube = cube_mask(B, 3)
     apix = px * a.bin
+    if a.ctf_star:
+        # tomograms of CTF-multiplied, exposure-filtered tilts: divide the average by CTF^2 * exposure
+        num = {t: int(motl["tomo_num"][i]) for i, t in enumerate(tomos)}
+        rfilt = {}
+        for t in sorted(num):
+            k = rl.read_tilt_ctf(a.ctf_star, t)
+            rfilt[num[t]] = generate_ctf2_weight(B, k["tilt"], k["defocus_um"], k["exposure"], apix,
+                                                 k["amp"], k["cs"], k["voltage"])
+            say(f"- CTF² weight for {t}: {len(k['tilt'])} tilts, mean defocus {np.mean(k['defocus_um']):.2f} µm")
     mask_np = soft_sphere(B, a.mask_radius / apix, a.edge / apix)
     mask = xp.asarray(mask_np)
 

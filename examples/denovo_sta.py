@@ -47,6 +47,7 @@ def main():
     from stopgap_py.io.mrc import read_mrc, write_mrc
     from stopgap_py.io.motl import empty_motl, write_motl
     from stopgap_py.filters.bandpass import bandpass_3d
+    from stopgap_py.filters.edge import cube_mask
     from stopgap_py.subtomo import driver
     xp, tn = backend.xp, backend.to_numpy
     os.makedirs(args.out, exist_ok=True)
@@ -77,7 +78,7 @@ def main():
     mask = xp.exp(-(d ** 2) / (2 * args.mask_sigma ** 2)).astype(backend.FLOAT)
     mask = xp.where(mask < np.exp(-2), xp.asarray(0, dtype=backend.FLOAT), mask)
     ccmask = (d < args.cc_radius).astype(backend.FLOAT)
-    cube = (0.5 * (1 + xp.cos(np.pi * xp.clip(d / (box // 2), 0, 1)))).astype(backend.FLOAT)
+    cube = cube_mask(box, 3)
     bpf = bandpass_3d(box, args.lp_rad, 3, 1, 2)
     ones = xp.ones((box,) * 3, dtype=backend.FLOAT)
 

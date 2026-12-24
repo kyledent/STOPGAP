@@ -168,3 +168,21 @@ def read_tomogram_sizes(path):
     _, g = columns(path, block="global")
     return {t: (float(x), float(y), float(z)) for t, x, y, z in
             zip(g["rlnTomoName"], g["rlnTomoSizeX"], g["rlnTomoSizeY"], g["rlnTomoSizeZ"])}
+
+
+def read_tilt_ctf(path, tomo):
+    """Per-tilt CTF inputs of one tomogram from a RELION 5 ``tomograms.star``.
+
+    Returns ``{tilt, defocus_um, exposure}`` (one per tilt, file order; defocus is the U/V mean, µm)
+    and the scalars ``voltage`` (kV), ``cs`` (mm) and ``amp`` from ``data_global``.
+    """
+    _, g = columns(path, block="global")
+    i = list(g["rlnTomoName"]).index(tomo)
+    _, c = columns(path, block=tomo)
+    f = {k: np.asarray(c[k], dtype=np.float64) for k in
+         ("rlnTomoNominalStageTiltAngle", "rlnDefocusU", "rlnDefocusV", "rlnMicrographPreExposure")}
+    return {"tilt": f["rlnTomoNominalStageTiltAngle"],
+            "defocus_um": (f["rlnDefocusU"] + f["rlnDefocusV"]) / 2e4,
+            "exposure": f["rlnMicrographPreExposure"],
+            "voltage": float(g["rlnVoltage"][i]), "cs": float(g["rlnSphericalAberration"][i]),
+            "amp": float(g["rlnAmplitudeContrast"][i])}

@@ -88,6 +88,9 @@ def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
     Wiener reweighting, mask-corrected FSC and FOM weighting. Replaces the upstream
     parallel_average / final_average file-synchronized two-phase reduction with an
     in-process loop.
+
+    ``rfilt`` is one weight for every particle, or ``{tomo_num: weight}`` when tomograms differ
+    in tilt range, defocus or exposure (STOPGAP rebuilds it per tomogram from the wedge list).
     """
     xp = backend.xp
     box = mask.shape
@@ -105,7 +108,8 @@ def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
         shift = (allmotl["x_shift"][i], allmotl["y_shift"][i], allmotl["z_shift"][i])
         euler = (allmotl["phi"][i], allmotl["psi"][i], allmotl["the"][i])
         aligned, rot_wfilt = accumulate_particle(
-            subtomos[int(allmotl["subtomo_num"][i])], shift, euler, pfilt, lpf_sphere, rfilt)
+            subtomos[int(allmotl["subtomo_num"][i])], shift, euler, pfilt, lpf_sphere,
+            rfilt[int(allmotl["tomo_num"][i])] if isinstance(rfilt, dict) else rfilt)
         sums[h] = sums[h] + aligned
         wsums[h] = wsums[h] + rot_wfilt
         counts[h] += 1
