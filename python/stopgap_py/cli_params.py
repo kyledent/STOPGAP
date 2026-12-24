@@ -60,6 +60,8 @@ SUBTOMO_PARAMS = [
     Spec("--symmetry", "symmetry", str, "C1", "reference symmetry (Schoenflies)"),
     Spec("--score-thresh", "score_thresh", float, 0.0, "score threshold for averaging"),
     Spec("--fthresh", "fthresh", float, 800.0, "Fourier dynamic-range threshold"),
+    Spec("--ignore-halfsets", "ignore_halfsets", int, 0, "1 = align both half-sets to their mean reference"),
+    Spec("--apply-laplacian", "apply_laplacian", int, 0, "1 = align with Laplacian-filtered volumes"),
 ]
 
 # Subtomogram extraction — cut a box at each motl position from the tomograms.

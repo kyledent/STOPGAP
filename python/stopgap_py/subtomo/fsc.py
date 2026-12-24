@@ -42,17 +42,7 @@ def fsc(ref_a, ref_b, mask, symmetry="C1"):
 
     fa = xp.fft.fftn(a * mask)
     fb = xp.fft.fftn(b * mask)
-    ab = fa * xp.conj(fb)
-    ia = xp.real(fa * xp.conj(fa))
-    ib = xp.real(fb * xp.conj(fb))
-
-    out = np.empty(n_shells, dtype=np.float64)
-    for i, sm in enumerate(masks):
-        ab_sum = complex(backend.to_numpy(ab[sm].sum()))
-        ia_sum = float(backend.to_numpy(ia[sm].sum()))
-        ib_sum = float(backend.to_numpy(ib[sm].sum()))
-        out[i] = (ab_sum / np.sqrt(ia_sum * ib_sum)).real
-    return out
+    return _shell_fsc(fa, fb, masks, xp)
 
 
 def _shell_fsc(fa, fb, masks, xp):
@@ -61,7 +51,7 @@ def _shell_fsc(fa, fb, masks, xp):
     ib = xp.real(fb * xp.conj(fb))
     out = np.empty(len(masks), dtype=np.float64)
     for i, sm in enumerate(masks):
-        ab_sum = complex(backend.to_numpy(ab[sm].sum()))
+        ab_sum = np.complex128(backend.to_numpy(ab[sm].sum()))      # numpy scalar: 0/0 is NaN, not an exception
         ia_sum = float(backend.to_numpy(ia[sm].sum()))
         ib_sum = float(backend.to_numpy(ib[sm].sum()))
         out[i] = (ab_sum / np.sqrt(ia_sum * ib_sum)).real

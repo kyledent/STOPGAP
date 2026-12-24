@@ -10,14 +10,16 @@ resumes). Replaces STOPGAP's MPI + touch-file orchestration with a single-proces
 """
 from __future__ import annotations
 
+import numpy as np
+
 from .. import backend
 from ..filters.edge import cube_mask
-from ..geom.symmetry import symmetrize_volume
 from ..io.mrc import read_mrc, write_mrc
 from ..io.motl import read_motl, write_motl
 from ..io.params import JobLedger
 from ..subtomo.driver import (align_iteration, align_iteration_multi, average_iteration,
                               average_iteration_multi)
+from ..subtomo.reference import LaplacianView, prepare_references, split_single_halfset
 
 SUBTOMO_BLOCK = "stopgap_subtomo_parameters"
 STAGES = ["completed_ali", "completed_avg"]
@@ -39,10 +41,8 @@ def _default_filters(box):
             "cube_mask": cube_mask(box, 3)}
 
 
-def _load_reference(path, symmetry):
-    """Read a half map and apply the point group, as ``load_subtomo_references.m`` does: averages are
-    written unsymmetrised, so every reader has to symmetrise them."""
-    return symmetrize_volume(read_mrc(path, xp_out=True), symmetry)
+def _flag(row, name):
+    return bool(int(float(row.get(name, 0) or 0)))
 
 
 def run_subtomo(param_path, paths, filters=None, block=SUBTOMO_BLOCK):
@@ -74,18 +74,28 @@ def run_subtomo(param_path, paths, filters=None, block=SUBTOMO_BLOCK):
                int(row.get("phi_angincr", 15)), int(row.get("phi_angiter", 1)))
         fthresh = float(row.get("fthresh", 100.0))
         symmetry = str(row.get("symmetry", "C1"))
+        score_thresh = float(row.get("score_thresh", 0.0))
+        # one half-set label throughout: align to the mean reference, split at random for averaging
+        single = len(set(np.asarray(motl["halfset"], dtype=str))) == 1
+        laplacian = _flag(row, "apply_laplacian")
+        ali_subtomos = LaplacianView(subtomos) if laplacian else subtomos
+
+        def load(path_a, path_b):
+            return prepare_references(read_mrc(path_a, xp_out=True), read_mrc(path_b, xp_out=True), mask, symmetry,
+                                      ignore_halfsets=single or _flag(row, "ignore_halfsets"), laplacian=laplacian)
+
+        def halves(m):
+            return split_single_halfset(m, seed=int(row.get("iteration", 0))) if single else m
 
         if subtype == "singleref":
-            ref_a = _load_reference(pth["ref_a"], symmetry)
-            ref_b = _load_reference(pth.get("ref_b", pth["ref_a"]), symmetry)
             new_motl = align_iteration(
-                motl, subtomos, {"A": ref_a, "B": ref_b}, mask, ccmask,
+                motl, ali_subtomos, load(pth["ref_a"], pth.get("ref_b", pth["ref_a"])), mask, ccmask,
                 filt["rfilt"], filt["pfilt"], filt["bpf"], *ang, box) if do_align else motl
             write_motl(pth["motl_out"], new_motl)
             led.complete(idx, "completed_ali")
             avg = average_iteration(
-                new_motl, subtomos, mask, filt["pfilt"], filt["rfilt"], filt["lpf_sphere"],
-                filt["cube_mask"], filt["bpf"], fthresh, symmetry=symmetry)
+                halves(new_motl), subtomos, mask, filt["pfilt"], filt["rfilt"], filt["lpf_sphere"],
+                filt["cube_mask"], filt["bpf"], fthresh, symmetry=symmetry, score_thresh=score_thresh)
             write_mrc(pth["ref_out_a"], avg["ref_A"])
             write_mrc(pth["ref_out_b"], avg["ref_B"])
             write_mrc(pth["fom_out"], avg["fom"])
@@ -98,16 +108,15 @@ def run_subtomo(param_path, paths, filters=None, block=SUBTOMO_BLOCK):
             while os.path.exists(pth["class_ref_in"](c, "A")):
                 classes.add(c); c += 1
             classes = sorted(classes)
-            class_refs = {c: {h: _load_reference(pth["class_ref_in"](c, h), symmetry) for h in "AB"}
-                          for c in classes}
+            class_refs = {c: load(pth["class_ref_in"](c, "A"), pth["class_ref_in"](c, "B")) for c in classes}
             new_motl = align_iteration_multi(
-                motl, subtomos, class_refs, mask, ccmask, filt["rfilt"], filt["pfilt"],
+                motl, ali_subtomos, class_refs, mask, ccmask, filt["rfilt"], filt["pfilt"],
                 filt["bpf"], *ang, box, reassign=(subtype == "multiref")) if do_align else motl
             write_motl(pth["motl_out"], new_motl)
             led.complete(idx, "completed_ali")
             avgs = average_iteration_multi(
-                new_motl, subtomos, mask, filt["pfilt"], filt["rfilt"], filt["lpf_sphere"],
-                filt["cube_mask"], filt["bpf"], fthresh, symmetry=symmetry)
+                halves(new_motl), subtomos, mask, filt["pfilt"], filt["rfilt"], filt["lpf_sphere"],
+                filt["cube_mask"], filt["bpf"], fthresh, symmetry=symmetry, score_thresh=score_thresh)
             for c, a in avgs.items():
                 write_mrc(pth["class_ref_out"](c, "A"), a["ref_A"])
                 write_mrc(pth["class_ref_out"](c, "B"), a["ref_B"])

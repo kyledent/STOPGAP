@@ -23,6 +23,7 @@ from .align import (align_subtomo_to_bank, align_subtomo_to_bank_batched,
                     build_reference_bank, build_reference_bank_stacked, prepare_subtomo)
 from .angles import calculate_cone_angle_list, compose_search_eulers
 from .average import accumulate_particle, fourier_resize, apply_fom_weighting, fourier_reweight
+from .reference import corrected_fsc
 from .fsc import fsc as fsc_curve_fn
 
 
@@ -81,7 +82,7 @@ def align_iteration(allmotl, subtomos, refs, mask, ccmask, rfilt, pfilt, bpf,
 def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
                       cube_mask, lpf_bandpass, fthresh, symmetry="C1",
                       score_thresh=0.0, supersample=1):
-    """Gold-standard averaging iteration → dict(ref_A, ref_B, fom, fsc).
+    """Gold-standard averaging iteration → dict(ref_A, ref_B, fom, fsc, corr_fsc, counts).
 
     Chains the validated averaging pieces: per-particle accumulation into the reference
     frame (:func:`stopgap_py.subtomo.average.accumulate_particle`) split by half-set,
@@ -129,8 +130,9 @@ def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
         refs[h] = fourier_reweight(ref, wfilt, cube_mask, lpf_bandpass, fthresh)
 
     fsc = fsc_curve_fn(refs["A"], refs["B"], mask, symmetry)
-    fom = apply_fom_weighting(refs["A"], refs["B"], fsc)
-    return {"ref_A": refs["A"], "ref_B": refs["B"], "fom": fom, "fsc": fsc,
+    corr = corrected_fsc(refs["A"], refs["B"], mask, symmetry)       # final_average.m weights by this one
+    fom = apply_fom_weighting(refs["A"], refs["B"], corr)
+    return {"ref_A": refs["A"], "ref_B": refs["B"], "fom": fom, "fsc": fsc, "corr_fsc": corr,
             "counts": counts}
 
 
