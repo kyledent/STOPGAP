@@ -72,19 +72,37 @@ def _point_rotate(r, phi, psi, the):
     return euler2matrix(phi, psi, the) @ np.asarray(r, dtype=np.float64)
 
 
-def compose_search_eulers(anglist, motl_phi, motl_psi, motl_the):
-    """Compose the cone search grid onto a particle orientation. ``compose_search_eulers`` (cone).
+def compose_search_eulers(anglist, motl_phi, motl_psi, motl_the, stock=False):
+    """Compose the cone search grid onto a particle orientation → arrays ``(phi, psi, the)`` of length N.
 
-    Returns arrays ``(phi, psi, the)`` of length N (the composed search orientations).
+    Each candidate tilts the particle's axis by the cone angle in the direction of the cone azimuth and
+    turns it in plane by the ``phi`` increment, and nothing else, so entry 0 is the pose itself.
+
+    ``stock=True`` is ``compose_search_eulers.m``. It aims at the same axes but keeps ``phi`` while ``psi``
+    follows the azimuth, which adds an in-plane turn of about ``cos(the)`` times the change in ``psi``:
+    small for side views, any size near ``the = 0``. At ``the = 0`` exactly, ``psi`` becomes 90 for the
+    unmoved axis too, and the pose itself is not searched.
     """
-    n = anglist.shape[1]
-    phi = np.empty(n)
-    psi = np.empty(n)
-    the = np.empty(n)
-    for i in range(n):
-        r = _point_rotate([0.0, 0.0, 1.0], 0.0, anglist[1, i], anglist[2, i])
-        r = _point_rotate(r, 0.0, motl_psi, motl_the)
-        phi[i] = motl_phi + anglist[0, i]
-        psi[i] = math.degrees(math.atan2(r[1], r[0])) + 90
-        the[i] = math.degrees(math.atan2(math.sqrt(r[0] ** 2 + r[1] ** 2), r[2]))
-    return phi, psi, the
+    dphi, a, t = np.asarray(anglist, dtype=np.float64)
+    if stock:
+        phi, psi, the = np.empty((3, a.size))
+        for i in range(a.size):
+            r = _point_rotate(_point_rotate([0.0, 0.0, 1.0], 0.0, a[i], t[i]), 0.0, motl_psi, motl_the)
+            phi[i] = motl_phi + dphi[i]
+            psi[i] = math.degrees(math.atan2(r[1], r[0])) + 90
+            the[i] = math.degrees(math.atan2(math.sqrt(r[0] ** 2 + r[1] ** 2), r[2]))
+        return phi, psi, the
+    # new = Rz(psi) Rx(the) . [Rz(a) Rx(t) Rz(-a)] . Rz(phi + dphi)
+    ca, sa, ct, st = np.cos(np.radians(a)), np.sin(np.radians(a)), np.cos(np.radians(t)), np.sin(np.radians(t))
+    step = np.array([[ca * ca + sa * sa * ct, ca * sa * (1 - ct), sa * st],
+                     [ca * sa * (1 - ct), sa * sa + ca * ca * ct, -ca * st],
+                     [-sa * st, ca * st, ct]])
+    m = np.einsum("ij,jkn->ikn", euler2matrix(0.0, motl_psi, motl_the), step)
+    s = np.hypot(m[0, 2], m[1, 2])
+    the = np.degrees(np.arctan2(s, m[2, 2]))
+    pole = s < 1e-9                                     # phi and psi are one angle there: keep it all in psi
+    turn = np.where(pole, 0.0, np.degrees(np.arctan2(m[2, 0], m[2, 1])))
+    psi = np.where(pole, np.degrees(np.arctan2(m[1, 0], m[0, 0])), np.degrees(np.arctan2(m[0, 2], -m[1, 2])))
+    still = t == 0                                      # no step: the pose exactly as given
+    return (motl_phi + dphi + np.where(still, 0.0, turn), np.where(still, motl_psi, psi),
+            np.where(still, motl_the, the))

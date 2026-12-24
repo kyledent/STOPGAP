@@ -18,6 +18,11 @@ MAT = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _stock_scores(monkeypatch):
+    monkeypatch.setattr(align, "STOCK_NORMALISATION", True)
+
+
 def _load():
     if not MAT.exists():
         pytest.skip(f"oracle dump not found: {MAT} (run parity/oracle_console.sh)")

@@ -38,7 +38,7 @@ def test_cone_angle_list():
 def test_compose_search_eulers():
     m = _load()
     al = angles.calculate_cone_angle_list(15, 2, 20, 1)
-    cphi, cpsi, cthe = angles.compose_search_eulers(al, 30, 45, 60)
+    cphi, cpsi, cthe = angles.compose_search_eulers(al, 30, 45, 60, stock=True)
     np.testing.assert_allclose(cphi, m["cphi"].ravel(), atol=1e-9)
     np.testing.assert_allclose(cpsi, m["cpsi"].ravel(), atol=1e-9)
     np.testing.assert_allclose(cthe, m["cthe"].ravel(), atol=1e-9)

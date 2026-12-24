@@ -8,8 +8,27 @@ from __future__ import annotations
 from .. import backend
 
 
+def normalize_for_flcf(ref, mask):
+    """Zero mean and unit deviation with the mask as the weight → masked reference (box or stack of boxes).
+
+    These are the statistics :func:`calculate_flcf` assumes, so the score is a correlation coefficient:
+    at most 1, reached only by an exact match, and unchanged by adding a constant to the reference.
+    :func:`normalize_under_mask` gives that for a binary mask only.
+    """
+    xp = backend.xp
+    ref = xp.asarray(ref, dtype=backend.FLOAT)
+    mask = xp.asarray(mask, dtype=backend.FLOAT)
+    box = (-3, -2, -1)
+    weight = mask.sum(axis=box, keepdims=True)
+    dev = ref - (ref * mask).sum(axis=box, keepdims=True) / weight
+    return (dev / xp.sqrt((mask * dev * dev).sum(axis=box, keepdims=True) / weight) * mask).astype(backend.FLOAT)
+
+
 def normalize_under_mask(ref, mask):
-    """Zero-mean / unit-std under the mask (mask-weighted). ``normalize_under_mask.m``.
+    """Statistics of ``ref.*mask`` over the voxels with ``mask > 0``. ``normalize_under_mask.m``.
+
+    Under a soft mask the result keeps a non-zero sum, so the score also depends on the target's local
+    mean and can exceed 1. Alignment uses :func:`normalize_for_flcf` instead; template matching keeps this.
 
     ``m = mean(ref.*mask | mask>0)``, ``s = std(...)`` — MATLAB ``std`` is the N-1 sample
     std (``ddof=1``); then ``(ref - m)/s .* mask``. Returns ``(mref, n_pix)``.
@@ -63,6 +82,14 @@ def sg_normalize_under_mask(ref, mask):
     return (mref / sigma).astype(backend.FLOAT), n_pix
 
 
+def flcf_ratio(numerator, n_pix, variance):
+    """``real(numerator / (n_pix * sqrt(variance)))``, 0 where the local variance is not positive. MATLAB's
+    complex ``sqrt`` gives that 0 for a rounded-negative variance; an exact 0 would otherwise make NaN."""
+    xp = backend.xp
+    ok = variance > 0
+    return xp.where(ok, numerator / (n_pix * xp.sqrt(xp.where(ok, variance, 1))), 0)
+
+
 def calculate_flcf(mref, mask, conj_target, conj_target2):
     """Locally-normalised cross-correlation map. ``calculate_flcf.m``.
 
@@ -84,9 +111,7 @@ def calculate_flcf(mref, mask, conj_target, conj_target2):
     numerator = xp.real(xp.fft.ifftn(ft_ref * conj_target))
     sigma_a = xp.real(xp.fft.ifftn(ft_mask * conj_target2) / n_pix)
     sigma_b = xp.real(xp.fft.ifftn(ft_mask * conj_target) / n_pix) ** 2
-    # sqrt goes complex where sigma_a < sigma_b (MATLAB): real(num/(i|d|)) == 0 there
-    denominator = n_pix * xp.sqrt((sigma_a - sigma_b).astype(backend.COMPLEX))
-    cc = xp.real(numerator / denominator)
+    cc = flcf_ratio(numerator, n_pix, sigma_a - sigma_b)
 
     cen = tuple(b // 2 + 1 for b in box)        # floor(box/2)+1
     cc = cc[::-1, ::-1, ::-1]                     # flip all 3 axes

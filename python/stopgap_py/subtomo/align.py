@@ -16,8 +16,18 @@ import numpy as np
 
 from .. import backend
 from ..geom.rotate import rotate_many, rotate_stack
-from ..score.flcf import calculate_flcf, normalize_under_mask, normalize_under_mask_stack
+from ..score.flcf import (calculate_flcf, flcf_ratio, normalize_for_flcf, normalize_under_mask,
+                          normalize_under_mask_stack)
 from ..score.peak import find_subpixel_peak
+
+# True reproduces STOPGAP's scores under a soft mask (see normalize_under_mask); used by the parity test
+STOCK_NORMALISATION = False
+
+
+def _normalise(ref, mask):
+    if STOCK_NORMALISATION:
+        return normalize_under_mask(ref, mask)[0] if ref.ndim == 3 else normalize_under_mask_stack(ref, mask)
+    return normalize_for_flcf(ref, mask)
 
 
 def prepare_subtomo(subtomo, pfilt, bpf):
@@ -46,7 +56,7 @@ def score_orientation(conj_sub, conj_sub2, ref, mask, ccmask, rfilt, bpf, euler,
     # ref, mask and the CC-mask rotate by the same euler -> share the coords (P-6c)
     r, m, rccmask = rotate_many([ref, mask, ccmask], euler)
     r = xp.real(xp.fft.ifftn(xp.fft.fftn(r) * rfilt * bpf))
-    r, _ = normalize_under_mask(r, m)
+    r = _normalise(r, m)
     scoring_map = calculate_flcf(r, m, conj_sub, conj_sub2)
     pos, score = find_subpixel_peak(scoring_map, rccmask)
     shift = pos - np.asarray(cen, dtype=float)
@@ -77,7 +87,7 @@ def score_orientation_max(conj_sub, conj_sub2, ref, mask, ccmask, rfilt, bpf, eu
     xp = backend.xp
     r, m, rcc = rotate_many([ref, mask, ccmask], euler)
     r = xp.real(xp.fft.ifftn(xp.fft.fftn(r) * rfilt * bpf))
-    r, _ = normalize_under_mask(r, m)
+    r = _normalise(r, m)
     sm = calculate_flcf(r, m, conj_sub, conj_sub2)
     return (sm * (rcc > 0)).max()
 
@@ -95,7 +105,7 @@ def build_reference_bank(ref, mask, ccmask, rfilt, bpf, eulers):
     for e in eulers:
         r, m, rcc = rotate_many([ref, mask, ccmask], e)
         r = xp.real(xp.fft.ifftn(xp.fft.fftn(r) * rfilt * bpf))
-        r, npix = normalize_under_mask(r, m)
+        r, npix = _normalise(r, m), float(m.sum())
         bank.append((xp.fft.fftn(r).astype(backend.COMPLEX),
                      xp.fft.fftn(m).astype(backend.COMPLEX), npix, rcc > 0))
     return bank
@@ -115,7 +125,7 @@ def align_subtomo_to_bank(conj_sub, conj_sub2, bank, boxsize):
         num = xp.real(xp.fft.ifftn(ftr * conj_sub))
         sa = xp.real(xp.fft.ifftn(ftm * conj_sub2)) / npix
         sb = (xp.real(xp.fft.ifftn(ftm * conj_sub)) / npix) ** 2
-        cc = xp.real(num / (npix * xp.sqrt((sa - sb).astype(backend.COMPLEX))))
+        cc = flcf_ratio(num, npix, sa - sb)
         cc = cc[::-1, ::-1, ::-1]
         cc = xp.roll(cc, cen, axis=(0, 1, 2))
         scores[i] = (cc * rcc).max()
@@ -179,7 +189,7 @@ def align_subtomo_to_bank_batched(conj_sub, conj_sub2, stacked_bank, boxsize, ti
         num = xp.real(xp.fft.ifftn(ftr * cs, axes=(1, 2, 3)))
         sa = xp.real(xp.fft.ifftn(ftm * cs2, axes=(1, 2, 3))) / npix
         sb = (xp.real(xp.fft.ifftn(ftm * cs, axes=(1, 2, 3))) / npix) ** 2
-        cc = xp.real(num / (npix * xp.sqrt((sa - sb).astype(backend.COMPLEX))))
+        cc = flcf_ratio(num, npix, sa - sb)
         cc = cc[:, ::-1, ::-1, ::-1]
         cc = xp.roll(cc, cen, axis=(1, 2, 3))
         scores[s:e] = (cc * rcc).reshape(e - s, -1).max(axis=1)
@@ -216,7 +226,7 @@ def _score_orientations_max_stack(conj_sub, conj_sub2, ref, mask, ccmask, rfilt,
     M = rotate_stack(mask, eulers)
     RCC = rotate_stack(ccmask, eulers)
     R = xp.real(xp.fft.ifftn(xp.fft.fftn(R, axes=(1, 2, 3)) * rfilt * bpf, axes=(1, 2, 3)))
-    R = normalize_under_mask_stack(R, M)
+    R = _normalise(R, M)
     npix = M.reshape(M.shape[0], -1).sum(axis=1)[:, None, None, None]
     ftref = xp.fft.fftn(R, axes=(1, 2, 3))
     ftmask = xp.fft.fftn(M, axes=(1, 2, 3))
@@ -224,7 +234,7 @@ def _score_orientations_max_stack(conj_sub, conj_sub2, ref, mask, ccmask, rfilt,
     num = xp.real(xp.fft.ifftn(ftref * cs, axes=(1, 2, 3)))
     sa = xp.real(xp.fft.ifftn(ftmask * cs2, axes=(1, 2, 3))) / npix
     sb = (xp.real(xp.fft.ifftn(ftmask * cs, axes=(1, 2, 3))) / npix) ** 2
-    cc = xp.real(num / (npix * xp.sqrt((sa - sb).astype(backend.COMPLEX))))
+    cc = flcf_ratio(num, npix, sa - sb)
     cc = cc[:, ::-1, ::-1, ::-1]
     cen = tuple(b // 2 + 1 for b in R.shape[1:])
     cc = xp.roll(cc, cen, axis=(1, 2, 3))
