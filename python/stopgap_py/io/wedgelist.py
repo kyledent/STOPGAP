@@ -60,6 +60,15 @@ def write_wedgelist(path, entries, extra_fields=()):
                 fh.write(" " + "  ".join(vals) + "\n")
 
 
+def wedge_entry(entries, tomo_num):
+    """The entry of one tomogram; a ``ValueError`` naming the tomogram if the list has none."""
+    for e in entries:
+        if int(e["tomo_num"]) == int(tomo_num):
+            return e
+    raise ValueError(f"tomogram {int(tomo_num)} is not in the wedge list "
+                     f"(it has {sorted(int(e['tomo_num']) for e in entries)})")
+
+
 def read_wedgelist(path, mode="compact"):
     """Read a wedgelist STAR → list of per-tomogram dicts (compact) or per-row (full)."""
     fields, cols = columns(path, WEDGE_BLOCK)

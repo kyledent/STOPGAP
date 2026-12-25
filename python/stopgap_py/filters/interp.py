@@ -33,6 +33,18 @@ def _keys_weights(t, xp):
     return w_m1, w_0, w_1, w_2
 
 
+def cubic_taps(s):
+    """Taps for reading a table at positions ``s`` (numpy) → ``(first, weights[4])``.
+
+    ``first`` indexes the table with one ghost point added at each end, as in
+    :func:`griddedinterp_cubic_1d`; the value is ``sum(table[first + k] * weights[k])``. The last grid
+    point is read from the interval before it, so ``first + 3`` stays inside the table.
+    """
+    s = np.asarray(s, dtype=np.float64)
+    i = np.maximum(np.minimum(np.floor(s), np.ceil(s) - 1), 0).astype(np.int64)
+    return i, np.stack(_keys_weights(s - i, np))
+
+
 def griddedinterp_cubic_1d(xgrid, y, q, extrap="none"):
     """Interpolate ``(xgrid, y)`` at query points ``q`` — MATLAB griddedInterpolant cubic.
 

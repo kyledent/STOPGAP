@@ -22,8 +22,7 @@ from .pipeline.vmap_run import VMAP_BLOCK, STAGES as VMAP_STAGES
 
 Spec = namedtuple("Spec", "flag field type default help")
 
-# Template matching — the fields that make a runnable tm param (band-pass filters default when no
-# wedgelist is given). Required: tmpl/mask/anglist/motl names.
+# Template matching — the fields that make a runnable tm param. Required: tmpl/mask/anglist/motl names.
 TM_PARAMS = [
     Spec("--tomo-num", "tomo_num", int, 1, "tomogram number (matches the motl)"),
     Spec("--tmpl-name", "tmpl_name", str, None, "template root name (in tmpl/)"),
@@ -32,10 +31,12 @@ TM_PARAMS = [
     Spec("--smap-name", "smap_name", str, "smap", "scoring-map root name"),
     Spec("--omap-name", "omap_name", str, "omap", "orientation-map root name"),
     Spec("--motl-name", "motl_name", str, None, "output motivelist root name"),
+    Spec("--wedgelist-name", "wedgelist_name", str, "none", "wedgelist name (in lists/; 'none' to skip)"),
+    Spec("--binning", "binning", int, 1, "tomogram binning (scales the wedge list's pixel size)"),
     Spec("--tilesize", "tilesize", int, 64, "tomogram tile size"),
     Spec("--threshold", "threshold", float, 0.2, "peak-extraction score threshold"),
     Spec("--d-cut", "d_cut", float, 8.0, "min inter-particle distance (voxels)"),
-    Spec("--lp-rad", "lp_rad", int, 0, "low-pass radius (Fourier px; 0 = default)"),
+    Spec("--lp-rad", "lp_rad", int, 0, "low-pass radius (Fourier px; 0 = template size / 4 with a wedge list, else none)"),
     Spec("--hp-rad", "hp_rad", int, 0, "high-pass radius (Fourier px)"),
     Spec("--calc-ctf", "calc_ctf", int, 0, "apply CTF filter (needs a wedgelist)"),
     Spec("--calc-exp", "calc_exp", int, 0, "apply exposure filter (needs a wedgelist)"),
@@ -55,8 +56,14 @@ SUBTOMO_PARAMS = [
     Spec("--angiter", "angiter", int, 1, "out-of-plane angular iterations"),
     Spec("--phi-angincr", "phi_angincr", float, 10.0, "in-plane angular increment (deg)"),
     Spec("--phi-angiter", "phi_angiter", int, 1, "in-plane angular iterations"),
-    Spec("--lp-rad", "lp_rad", int, 0, "low-pass radius (Fourier px)"),
-    Spec("--hp-rad", "hp_rad", int, 1, "high-pass radius (Fourier px)"),
+    Spec("--lp-rad", "lp_rad", int, 0, "low-pass radius for alignment (Fourier px; 0 = none)"),
+    Spec("--lp-sigma", "lp_sigma", float, 3.0, "low-pass edge (Fourier px)"),
+    Spec("--hp-rad", "hp_rad", int, 1, "high-pass radius for alignment (Fourier px)"),
+    Spec("--hp-sigma", "hp_sigma", float, 2.0, "high-pass edge (Fourier px)"),
+    Spec("--calc-exp", "calc_exp", int, 1, "0 = ignore the wedge list's exposure"),
+    Spec("--calc-ctf", "calc_ctf", int, 1, "0 = ignore the wedge list's defocus"),
+    Spec("--cos-weight", "cos_weight", float, 0.0, "weight tilts by cos(tilt) to this power"),
+    Spec("--avg-ss", "avg_ss", int, 1, "supersampling factor for averaging"),
     Spec("--symmetry", "symmetry", str, "C1", "reference symmetry (Schoenflies)"),
     Spec("--score-thresh", "score_thresh", float, 0.0, "score threshold for averaging"),
     Spec("--fthresh", "fthresh", float, 800.0, "Fourier dynamic-range threshold"),

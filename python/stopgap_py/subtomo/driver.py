@@ -27,6 +27,18 @@ from .reference import corrected_fsc
 from .fsc import fsc as fsc_curve_fn
 
 
+def _filter(filt, motl, i):
+    """Filter of row ``i``: one volume for all, ``{tomo_num: volume}``, or a function of ``(motl, i)``."""
+    if callable(filt):
+        return filt(motl, i)
+    return filt[int(motl["tomo_num"][i])] if isinstance(filt, dict) else filt
+
+
+def _by_tomogram(motl):
+    """Row order that visits each tomogram once, since filters are rebuilt when the tomogram changes."""
+    return np.argsort(np.asarray(motl["tomo_num"]), kind="stable")
+
+
 def align_iteration(allmotl, subtomos, refs, mask, ccmask, rfilt, pfilt, bpf,
                     angincr, angiter, phi_angincr, phi_angiter, boxsize,
                     cone_search_type="complete", engine="batched", tile=128):
@@ -35,7 +47,9 @@ def align_iteration(allmotl, subtomos, refs, mask, ccmask, rfilt, pfilt, bpf,
     ``allmotl``  : motl dict (per-particle rows, one entry each).
     ``subtomos`` : ``{subtomo_num: volume}``.
     ``refs``     : ``{'A': volA, 'B': volB}`` (or ``{'A': vol}`` used for both).
-    ``mask``/``ccmask``/``rfilt``/``pfilt``/``bpf`` : shared filters/masks (centred layout).
+    ``mask``/``ccmask`` : shared masks. ``bpf``/``rfilt``/``pfilt`` : filters, ifftshifted; the last two
+    may be one volume, ``{tomo_num: volume}`` or a function of ``(motl, row)``
+    (:class:`stopgap_py.subtomo.filters.WedgeFilters`).
 
     ``engine`` selects the per-particle orientation scorer (M7a):
       - ``"batched"`` (default): rank the particle's grid with tiled batched rotate+filter+
@@ -53,7 +67,7 @@ def align_iteration(allmotl, subtomos, refs, mask, ccmask, rfilt, pfilt, bpf,
     if engine not in ("batched", "serial"):
         raise ValueError(f"engine must be 'batched' or 'serial', got {engine!r}")
 
-    for i in range(n):
+    for i in _by_tomogram(allmotl):
         phi0 = float(allmotl["phi"][i])
         psi0 = float(allmotl["psi"][i])
         the0 = float(allmotl["the"][i])
@@ -64,10 +78,10 @@ def align_iteration(allmotl, subtomos, refs, mask, ccmask, rfilt, pfilt, bpf,
         ref = refs.get(half, refs["A"])
         sub = subtomos[int(allmotl["subtomo_num"][i])]
 
-        cs, cs2 = prepare_subtomo(sub, pfilt, bpf)
+        cs, cs2 = prepare_subtomo(sub, _filter(pfilt, allmotl, i), bpf)
         kw = {"tile": tile} if engine == "batched" else {}
         euler_b, score_b, shift_b = scorer(
-            cs, cs2, ref, mask, ccmask, rfilt, bpf, eulers, boxsize, **kw)
+            cs, cs2, ref, mask, ccmask, _filter(rfilt, allmotl, i), bpf, eulers, boxsize, **kw)
 
         new["phi"][i], new["psi"][i], new["the"][i] = euler_b
         new["x_shift"][i] = shift_b[0]
@@ -90,8 +104,8 @@ def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
     parallel_average / final_average file-synchronized two-phase reduction with an
     in-process loop.
 
-    ``rfilt`` is one weight for every particle, or ``{tomo_num: weight}`` when tomograms differ
-    in tilt range, defocus or exposure (STOPGAP rebuilds it per tomogram from the wedge list).
+    ``pfilt`` and the weight ``rfilt`` (centred) are one volume for every particle, ``{tomo_num: volume}``,
+    or a function of ``(motl, row)`` when tomograms differ in tilt range, defocus or exposure.
     ``ref_A``/``ref_B``/``fom`` come back **unsymmetrised**, as STOPGAP writes them: ``symmetry`` is used
     for the FSC only. Symmetrise them before aligning to them or comparing them with a symmetric map.
     ``supersample`` (STOPGAP's ``avg_ss``) sums on a finer grid and Fourier-crops the sum.
@@ -104,7 +118,7 @@ def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
     counts = {"A": 0, "B": 0}
 
     n = len(allmotl["motl_idx"])
-    for i in range(n):
+    for i in _by_tomogram(allmotl):
         if float(allmotl["score"][i]) < score_thresh:
             continue
         h = str(allmotl["halfset"][i])
@@ -113,9 +127,8 @@ def average_iteration(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere,
         shift = (allmotl["x_shift"][i], allmotl["y_shift"][i], allmotl["z_shift"][i])
         euler = (allmotl["phi"][i], allmotl["psi"][i], allmotl["the"][i])
         aligned, rot_wfilt = accumulate_particle(
-            subtomos[int(allmotl["subtomo_num"][i])], shift, euler, pfilt, lpf_sphere,
-            rfilt[int(allmotl["tomo_num"][i])] if isinstance(rfilt, dict) else rfilt,
-            supersample)
+            subtomos[int(allmotl["subtomo_num"][i])], shift, euler, _filter(pfilt, allmotl, i), lpf_sphere,
+            _filter(rfilt, allmotl, i), supersample)
         sums[h] = sums[h] + aligned
         wsums[h] = wsums[h] + rot_wfilt
         counts[h] += 1
@@ -158,7 +171,7 @@ def align_iteration_multi(allmotl, subtomos, class_refs, mask, ccmask, rfilt, pf
     all_classes = sorted(class_refs)
     kw = {"tile": tile} if engine == "batched" else {}
 
-    for i in range(n):
+    for i in _by_tomogram(allmotl):
         phi0 = float(allmotl["phi"][i]); psi0 = float(allmotl["psi"][i])
         the0 = float(allmotl["the"][i])
         cphi, cpsi, cthe = compose_search_eulers(anglist, phi0, psi0, the0)
@@ -166,12 +179,13 @@ def align_iteration_multi(allmotl, subtomos, class_refs, mask, ccmask, rfilt, pf
         half = str(allmotl["halfset"][i])
         cur = int(allmotl["class"][i])
         cand = all_classes if reassign else [cur if cur in class_refs else all_classes[0]]
-        cs, cs2 = prepare_subtomo(subtomos[int(allmotl["subtomo_num"][i])], pfilt, bpf)
+        cs, cs2 = prepare_subtomo(subtomos[int(allmotl["subtomo_num"][i])], _filter(pfilt, allmotl, i), bpf)
+        weight = _filter(rfilt, allmotl, i)
 
         best = None                                   # (score, class, euler, shift)
         for c in cand:
             ref = class_refs[c].get(half, class_refs[c]["A"])
-            eb, sb, shb = scorer(cs, cs2, ref, mask, ccmask, rfilt, bpf, eulers, boxsize, **kw)
+            eb, sb, shb = scorer(cs, cs2, ref, mask, ccmask, weight, bpf, eulers, boxsize, **kw)
             if best is None or sb > best[0]:
                 best = (sb, c, eb, shb)
         new["score"][i], new["class"][i] = best[0], best[1]
@@ -183,7 +197,7 @@ def align_iteration_multi(allmotl, subtomos, class_refs, mask, ccmask, rfilt, pf
 
 
 def average_iteration_multi(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere, cube_mask,
-                            lpf_bandpass, fthresh, symmetry="C1", score_thresh=0.0):
+                            lpf_bandpass, fthresh, symmetry="C1", score_thresh=0.0, supersample=1):
     """Per-class gold-standard averaging → ``{class_id: dict(ref_A, ref_B, fom, fsc, counts)}``.
 
     Each class's particles are averaged with the validated single-class
@@ -195,7 +209,7 @@ def average_iteration_multi(allmotl, subtomos, mask, pfilt, rfilt, lpf_sphere, c
         idx = [i for i in range(n) if int(allmotl["class"][i]) == c]
         sub = {f: np.asarray(allmotl[f])[idx] for f in MOTL_FIELDS}
         out[c] = average_iteration(sub, subtomos, mask, pfilt, rfilt, lpf_sphere,
-                                   cube_mask, lpf_bandpass, fthresh, symmetry, score_thresh)
+                                   cube_mask, lpf_bandpass, fthresh, symmetry, score_thresh, supersample)
     return out
 
 

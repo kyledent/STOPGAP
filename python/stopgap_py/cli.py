@@ -44,6 +44,10 @@ def _default_paths(sub, rootdir):
     def j(*a):
         return os.path.join(rootdir, *a)
 
+    def wedgelist(row):
+        name = str(row.get("wedgelist_name", "none") or "none")
+        return None if name == "none" else j("lists", name if name.endswith(".star") else f"{name}.star")
+
     if sub == "tm":
         def f(row):
             t = row.get("tomo_num", 1)
@@ -51,6 +55,7 @@ def _default_paths(sub, rootdir):
                     "template": j("tmpl", f"{row.get('tmpl_name', 'template')}.mrc"),
                     "mask": j("masks", f"{row.get('mask_name', 'mask')}.mrc"),
                     "anglist": j("lists", f"{row.get('anglist_name', 'angles')}.csv"),
+                    "wedgelist": wedgelist(row),
                     "smap_out": j("maps", f"{row.get('smap_name', 'smap')}_{t}.mrc"),
                     "omap_out": j("maps", f"{row.get('omap_name', 'omap')}_{t}.mrc"),
                     "motl_out": j("lists", f"{row.get('motl_name', 'motl')}_{t}.star")}
@@ -117,6 +122,7 @@ def _default_paths(sub, rootdir):
                 "ref_b": j("ref", f"{rn}_B_{it}.mrc"),
                 "mask": j("masks", f"{row.get('mask_name', 'mask')}.mrc"),
                 "ccmask": j("masks", f"{row.get('ccmask_name', 'ccmask')}.mrc"),
+                "wedgelist": wedgelist(row),
                 "subtomo": lambda num: j("subtomograms", f"{row.get('subtomo_name', 'subtomo')}_{num}.mrc"),
                 "ref_out_a": j("ref", f"{rn}_A_{it + 1}.mrc"),
                 "ref_out_b": j("ref", f"{rn}_B_{it + 1}.mrc"),

@@ -4,9 +4,8 @@
 
 For each incomplete job in the STAR param file: load the tomogram, template, mask and angle
 list, template-match the whole tomogram, extract peaks to a motive list, write the score /
-orientation maps + the motl, and mark the job complete (resumable). Filters default to a
-band-pass; real wedge/CTF/exposure filters (from a wedge list, via `generate_tm_filters`)
-plug in through the ``filters`` hook.
+orientation maps + the motl, and mark the job complete (resumable). With a wedge list the filters are
+its missing wedge (+ exposure and CTF on request) times the band-pass; without one, the band-pass alone.
 """
 from __future__ import annotations
 
@@ -14,6 +13,7 @@ import numpy as np
 
 from .. import backend
 from ..extract.extract_particles import extract_particles
+from ..filters.bandpass import bandpass_3d
 from ..geom.symmetry import symmetrize_volume
 from ..io.mrc import read_mrc, write_mrc
 from ..io.motl import write_motl
@@ -63,19 +63,25 @@ def run_tm(param_path, paths, filters=None, block=TM_BLOCK):
             tmpl_filt, tile_filt = filt["tmpl_filt"], filt["tile_filt"]
         elif pth.get("wedgelist"):
             # real missing-wedge (+ optional CTF/exposure) filters from a wedge list
-            from ..io.wedgelist import read_wedgelist
+            from ..io.wedgelist import read_wedgelist, wedge_entry
             from ..tm.filters import build_tm_filters
             wl = read_wedgelist(pth["wedgelist"])
-            entry = next((e for e in wl if int(e["tomo_num"]) == int(row.get("tomo_num", 1))), wl[0])
+            entry = wedge_entry(wl, int(row.get("tomo_num", 1)))
             defocus = entry["defocus"][:, :2].mean(axis=1) if "defocus" in entry else None
             tmpl_filt, tile_filt = build_tm_filters(
-                list(entry["tilt_angle"]), tmpl_size, tilesize, float(entry["pixelsize"]),
-                lp_rad=float(row.get("lp_rad", tmpl_size / 4)), lp_sigma=float(row.get("lp_sigma", 3)),
+                list(entry["tilt_angle"]), tmpl_size, tilesize,
+                float(entry["pixelsize"]) * float(row.get("binning", 1)),
+                lp_rad=float(row.get("lp_rad", 0) or tmpl_size / 4), lp_sigma=float(row.get("lp_sigma", 3)),
                 hp_rad=float(row.get("hp_rad", 1)), hp_sigma=float(row.get("hp_sigma", 2)),
                 exposure=list(entry.get("exposure", [])) or None, defocus=defocus,
                 amp_contrast=float(entry.get("amp_contrast", 0.07)), cs=float(entry.get("cs", 2.7)),
                 voltage=float(entry.get("voltage", 300)),
+                full_size=int(max(4 * tmpl_size, *(entry.get(f"tomo_{a}", 0) for a in "xyz"))),
                 calc_exp=bool(int(row.get("calc_exp", 0))), calc_ctf=bool(int(row.get("calc_ctf", 0))))
+        elif float(row.get("lp_rad", 0) or 0) > 0 or float(row.get("hp_rad", 0) or 0) > 0:
+            band = (float(row.get("lp_rad", 0) or tmpl_size // 2), float(row.get("lp_sigma", 3)),
+                    float(row.get("hp_rad", 0) or 0), float(row.get("hp_sigma", 2)))
+            tmpl_filt, tile_filt = bandpass_3d(tmpl_size, *band), bandpass_3d(tilesize, *band)
         else:
             tmpl_filt = _ones((tmpl_size,) * 3)
             tile_filt = _ones(tuple(int(t) for t in tilesize))

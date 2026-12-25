@@ -32,7 +32,8 @@ def electron_wavelength(evk):
 def ctf_1d(df, pshift_deg, amp, cs, evk, f):
     """CTF sampled at spatial frequencies ``f`` (1/Å). ``sg_ctf(df,pshift,amp,cs,evk,f)``.
 
-    ``df`` in µm, ``cs`` in mm, ``pshift_deg`` in degrees, ``evk`` in kV. Returns a signed
+    ``df`` in µm, ``cs`` in mm, ``pshift_deg`` in degrees, ``evk`` in kV; ``df`` and ``pshift_deg``
+    may be arrays that broadcast against ``f``. Returns a signed
     CTF on the active backend (fp32).
     """
     xp = backend.xp
@@ -43,9 +44,10 @@ def ctf_1d(df, pshift_deg, amp, cs, evk, f):
     # double scalars); reproduce that in fp32, else sin() of the large chi (~1e2 rad)
     # amplifies the fp32-vs-fp64 gap to ~1e-5. Scalars cast to fp32 before the products.
     lam = float(electron_wavelength(evk))
-    df_a = F(df * 1.0e4)                 # µm -> Å
+    arr = (lambda v: xp.asarray(v, dtype=F)) if np.ndim(df) or np.ndim(pshift_deg) else F
+    df_a = arr(df * 1.0e4)               # µm -> Å
     cs_a = F(cs * 1.0e7)                 # mm -> Å
-    pshift = F(pshift_deg * np.pi / 180.0)
+    pshift = arr(pshift_deg * np.pi / 180.0)
     a1 = F(np.pi * lam)                  # pi*lambda
     b1 = F(0.5 * lam * lam)             # 0.5*lambda^2
     w = F((1.0 - amp ** 2) ** 0.5)
@@ -83,10 +85,8 @@ def scaled_1d_ctf(defocus, amp, cs, evk, pixelsize, full_size, tmpl_size, pshift
                              (n_ang,))  # degrees, per tilt
 
     full_freq = _freq_1d(full_size, pixelsize).astype(np.float32)   # (full_size,)
-    full_ctf = np.empty((n_ang, full_size), dtype=np.float32)
-    for i in range(n_ang):
-        full_ctf[i] = np.abs(backend.to_numpy(
-            ctf_1d(defocus[i], pshift[i], amp, cs, evk, full_freq)))
+    full_ctf = np.abs(backend.to_numpy(
+        ctf_1d(defocus[:, None], pshift[:, None], amp, cs, evk, full_freq[None, :])))
     ft = np.fft.fft(full_ctf, axis=1)
     fcrop = calculate_1d_crop_idx(full_size, tmpl_size)
     crop_ft = ft[:, fcrop].reshape(n_ang, tmpl_size) * (tmpl_size / full_size)
